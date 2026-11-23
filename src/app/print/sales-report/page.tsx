@@ -415,6 +415,24 @@ function PrintPageContent() {
                 Print Without Prev Bal
               </Button>
             )}
+            {/* Print 3' (No Prev Bal): the Without Prev Bal print on 3-inch paper. */}
+            {mode === 'CUSTOMER' && (
+              <Button
+                variant="outline"
+                className="border-blue-600 text-blue-600 font-semibold hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950"
+                onClick={() => {
+                  setPrint3(true);
+                  setPrintWithoutPrevBal(true);
+                  setTimeout(() => {
+                    window.print();
+                    setTimeout(() => { setPrint3(false); setPrintWithoutPrevBal(false); }, 500);
+                  }, 100);
+                }}
+              >
+                <Printer className="mr-2 h-4 w-4" />
+                Print 3&apos; (No Prev Bal)
+              </Button>
+            )}
             {/* Print 3': the same report on 3-inch paper, using the Main Billing
                 3-inch receipt settings (64mm, same fonts and sizes, same structure). */}
             <Button
