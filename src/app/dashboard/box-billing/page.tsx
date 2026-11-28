@@ -43,7 +43,7 @@ import {
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Separator } from '@/components/ui/separator';
-import { Timestamp, onSnapshot, collection, query, where } from 'firebase/firestore';
+import { Timestamp, onSnapshot, collection, query, where, getDocs } from 'firebase/firestore';
 import { useFirestore } from '@/firebase';
 import { useAlertDialog } from '@/context/AlertDialogProvider';
 import {
@@ -640,10 +640,39 @@ export default function BoxBillingPage() {
       }
 
 
+      // Read the saved entries back and make the bill totals match them.
+      // The totals above come from this screen's entry list; if that list was
+      // out of step with Firestore (another tab/device, a failed entry write,
+      // a partial snapshot), the bill and its entries drifted apart and the
+      // history showed different numbers from the bill. Entries are the truth.
+      let finalBill: any = savedBill;
+      if (firestore) {
+        const snap = await getDocs(query(collection(firestore, 'box_bill_entries'), where('boxBillId', '==', savedBill.id)));
+        const saved = snap.docs.map(d => ({ ...d.data(), id: d.id })) as any[];
+        const realTf = saved.reduce((sum, e) => sum + (e.boxesAdded || 0), 0);
+        const realEntryEmpty = saved.filter(e => !e.isManualEmpty).reduce((sum, e) => sum + (e.emptyBoxesAdded || 0), 0);
+        const realEb = realEntryEmpty + manualEmpty;
+        if (realTf !== tf || realEb !== eb) {
+          const fix = {
+            ...payload,
+            todaysFishBox: realTf,
+            totalBox: pb + realTf,
+            emptyBox: realEb,
+            entryEmptyBoxTotal: realEntryEmpty,
+            finalEmptyBox: realEb,
+            balanceBox: pb + realTf - realEb,
+          };
+          finalBill = (await addOrUpdateBoxBill(fix, savedBill.id)) || { ...savedBill, ...fix };
+        }
+        // Keep the open bill in step with what was saved (print/share keep it open).
+        setLocalEntries(saved);
+        lastInitializedBillId.current = savedBill.id;
+      }
+
       // Cascade balance to all subsequent bills for this customer
       await recalculateFutureBoxBalances(selectedCustomerId);
       
-      return savedBill;
+      return finalBill;
     }
     return null;
   };
