@@ -666,6 +666,8 @@ export default function BillingPage() {
             } else {
                 setManualCustomerName('');
             }
+            // Opened from history (double-click): start at Product, ready to add/edit items.
+            if (billNoFromParams) setTimeout(() => productSelectRef.current?.focus(), 150);
         } else if (selectedCustomerId) {
             // New Bill for selected customer on selected date (Clean state)
             setActiveBillNo(null);
@@ -1827,10 +1829,17 @@ export default function BillingPage() {
     });
   }, [filteredHistoryBills, openingBalances, liveBillSummaries, payments]);
 
+  /** Focus the visible one of the inputs tagged data-tab=name (mobile and desktop each have one). */
+  const focusVisible = (name: string) => {
+    const el = Array.from(document.querySelectorAll<HTMLElement>(`[data-tab="${name}"]`)).find(x => x.offsetParent !== null);
+    el?.focus();
+  };
+
   const handleGlobalTab = (e: React.KeyboardEvent) => {
     if (e.key !== 'Tab') return;
     
-    const active = document.activeElement;
+    // The element the key was pressed in (a field's own handler may already have moved focus).
+    const active = e.target as HTMLElement;
     if (!active) return;
 
     // Optional safety: Ignore if a modal/dialog is open
@@ -1841,6 +1850,13 @@ export default function BillingPage() {
     
     const ignoreFields = ['TEXTAREA'];
     if (ignoreFields.includes(active.tagName) || isSaveBtn) return;
+
+    // Tab flow after the items: Delivery -> Paid -> Save.
+    if (!e.shiftKey && active.getAttribute('data-tab') === 'delivery-input') {
+      e.preventDefault();
+      focusVisible('paid-input');
+      return;
+    }
 
     if (!isInsideProduct) {
       e.preventDefault();
@@ -2052,6 +2068,17 @@ export default function BillingPage() {
                     styles={compact3RowMenuStyles}
                     ref={productSelectRef}
                     onFocus={handleProductSelectInteraction}
+                    onKeyDown={(e: any) => {
+                      // Editing an item (double-click) already has its product chosen.
+                      // Tab with nothing typed keeps that product and moves to Qty,
+                      // instead of letting the open menu pick its first option.
+                      if (e.key === 'Tab' && !e.shiftKey && !e.target?.value) {
+                        e.preventDefault();
+                        // No product chosen: the items are done -> Delivery (then Paid, then Save).
+                        if (selectedProductId) qtyInputRef.current?.focus();
+                        else focusVisible('delivery-input');
+                      }
+                    }}
                   />
                 </div>
                 <div className="grid gap-1.5 flex-1 md:flex-none md:w-[80px] shrink-0 min-w-[60px]">
@@ -2275,7 +2302,7 @@ export default function BillingPage() {
                     <span className="font-mono font-semibold text-right">₹{itemsTotal.toFixed(2)}</span>
 
                     <span className="font-medium text-muted-foreground flex items-center">Delivery</span>
-                    <Input className="h-10 text-right font-mono text-base px-2 border-primary/20" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} onFocus={(e) => e.target.select()} />
+                    <Input data-tab="delivery-input" className="h-10 text-right font-mono text-base px-2 border-primary/20" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} onFocus={(e) => e.target.select()} />
 
                     <span className="font-medium text-muted-foreground">Bill Total</span>
                     <span className="font-mono font-bold text-right">₹{totalAmount.toFixed(2)}</span>
@@ -2306,7 +2333,7 @@ export default function BillingPage() {
                     />
 
                     <span className="font-medium text-muted-foreground flex flex-wrap items-center gap-2">Paid {renderPaidDatePicker('')}{renderModeSelect(paidMode, setPaidMode)}{renderAddPaymentButton()}</span>
-                    <Input className="h-10 text-right font-mono text-base px-2 border-primary/20" value={paidAmount} onChange={(e) => e.target.value === '' ? setPaidAmount('') : setPaidAmount(e.target.value)} onFocus={(e) => e.target.select()} />
+                    <Input data-tab="paid-input" className="h-10 text-right font-mono text-base px-2 border-primary/20" value={paidAmount} onChange={(e) => e.target.value === '' ? setPaidAmount('') : setPaidAmount(e.target.value)} onFocus={(e) => e.target.select()} />
                     {renderExtraPaymentRows('flex flex-wrap items-center gap-2', 'h-10 text-right font-mono text-base px-2 border-primary/20')}
                     {extraPayments.length > 0 && (
                       <>
@@ -2322,7 +2349,7 @@ export default function BillingPage() {
                 {/* Desktop totals — unchanged */}
                 <div className="hidden md:grid w-full grid-cols-[minmax(0,1fr)_minmax(8rem,auto)] gap-x-4 gap-y-1 self-end text-right text-base md:text-lg lg:text-xl lg:gap-x-4 lg:gap-y-2.5">
                   <span className="font-semibold">Items Total:</span><span className="font-mono">₹{formatINR(itemsTotal)}</span>
-                  <span className="font-semibold">Delivery:</span><Input className="ml-auto max-w-40 h-9 md:h-10 lg:h-11 lg:text-lg text-right font-mono" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} onFocus={(e) => e.target.select()} />
+                  <span className="font-semibold">Delivery:</span><Input data-tab="delivery-input" className="ml-auto max-w-40 h-9 md:h-10 lg:h-11 lg:text-lg text-right font-mono" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} onFocus={(e) => e.target.select()} />
                   <span className="font-semibold">Bill Total:</span><span className="font-mono font-bold">₹{formatINR(totalAmount)}</span>
                   <span className="font-semibold flex items-center justify-end gap-2">
                     <Checkbox
@@ -2351,7 +2378,7 @@ export default function BillingPage() {
                     tabIndex={isPrevBalUnlocked ? undefined : -1}
                     disabled={!canEditBalances}
                   />
-                  <span className="font-semibold flex flex-wrap items-center justify-end gap-2">{renderPaidDatePicker('')}{renderModeSelect(paidMode, setPaidMode)}{renderAddPaymentButton()}Paid:</span><Input className="ml-auto max-w-40 h-9 md:h-10 lg:h-11 lg:text-lg text-right font-mono" value={paidAmount} onChange={(e) => e.target.value === '' ? setPaidAmount('') : setPaidAmount(e.target.value)} onFocus={(e) => e.target.select()} />
+                  <span className="font-semibold flex flex-wrap items-center justify-end gap-2">{renderPaidDatePicker('')}{renderModeSelect(paidMode, setPaidMode)}{renderAddPaymentButton()}Paid:</span><Input data-tab="paid-input" className="ml-auto max-w-40 h-9 md:h-10 lg:h-11 lg:text-lg text-right font-mono" value={paidAmount} onChange={(e) => e.target.value === '' ? setPaidAmount('') : setPaidAmount(e.target.value)} onFocus={(e) => e.target.select()} />
                   {extraPayments.length > 0 && (
                     <>
                       {renderExtraPaymentRows('font-semibold flex flex-wrap items-center justify-end gap-2', 'ml-auto max-w-40 h-9 md:h-10 lg:h-11 lg:text-lg text-right font-mono', true)}

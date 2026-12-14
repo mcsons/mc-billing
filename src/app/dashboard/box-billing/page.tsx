@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import {
   Card,
@@ -94,10 +94,6 @@ export default function BoxBillingPage() {
   const [vehicleNo, setVehicleNo] = useState('');
 
   const [isSaving, setIsSaving] = useState(false);
-  // UI only: used to portal dropdown menus to <body> so they are never clipped
-  // by the scrollable panels. Avoids an SSR/hydration mismatch.
-  const [isMounted, setIsMounted] = useState(false);
-  useEffect(() => { setIsMounted(true); }, []);
   const [localEntries, setLocalEntries] = useState<any[]>([]);
   const lastInitializedBillId = useRef<string | null>(null);
 
@@ -212,6 +208,35 @@ export default function BoxBillingPage() {
   const customerSelectRef = useRef<any>(null);
   const todaysFishBoxRef = useRef<HTMLInputElement>(null);
   const emptyBoxRef = useRef<HTMLInputElement>(null);
+
+  // Desktop: the billing card never scrolls. If its content (mostly the entries
+  // list) is taller than the space between the header and the pinned buttons,
+  // the content is scaled down just enough to fit; otherwise it stays at 100%.
+  const fitOuterRef = useRef<HTMLDivElement>(null);
+  const fitInnerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const outer = fitOuterRef.current, inner = fitInnerRef.current;
+    if (!outer || !inner) return;
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const fit = () => {
+      if (!desktop.matches) { inner.style.zoom = ''; return; }
+      const cur = parseFloat(inner.style.zoom || '1') || 1;
+      const avail = outer.getBoundingClientRect().height;
+      const natural = inner.getBoundingClientRect().height / cur;
+      if (!avail || !natural) return;
+      const want = Math.floor((avail / natural) * 1000) / 1000;
+      const next = Math.max(0.6, Math.min(1, want));
+      if (Math.abs(next - cur) > 0.004) inner.style.zoom = String(next);
+      // ponytail: past 60% text would be too small to read, so a very long
+      // entries list scrolls inside the card instead (buttons stay pinned).
+      outer.style.overflowY = want < 0.6 ? 'auto' : '';
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(outer); ro.observe(inner);
+    desktop.addEventListener('change', fit);
+    return () => { ro.disconnect(); desktop.removeEventListener('change', fit); };
+  }, []);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const driverMobileRef = useRef<HTMLInputElement>(null);
   const driverNameRef = useRef<HTMLInputElement>(null);
@@ -241,6 +266,29 @@ export default function BoxBillingPage() {
     singleValue: (baseStyles: any) => ({ ...baseStyles, color: 'hsl(var(--foreground))' }),
     input: (baseStyles: any) => ({ ...baseStyles, color: 'hsl(var(--foreground))' }),
     placeholder: (baseStyles: any) => ({ ...baseStyles, color: 'hsl(var(--muted-foreground))' }),
+  };
+
+  // History filter dropdown: compact list (smaller rows, one line per name,
+  // a bit wider than the box so full names fit, shorter list).
+  // Same dropdown as Main Billing's Customer selector: compact rows (8px 12px,
+  // 1.05rem), primary-coloured selection, list capped at ~3 rows (128px).
+  const mainBillingMenuStyles = {
+    ...reactSelectStyles,
+    option: (base: any, state: any) => ({
+      ...base,
+      padding: '8px 12px',
+      fontSize: '1.05rem',
+      backgroundColor: state.isSelected ? 'hsl(var(--primary))' : state.isFocused ? 'hsl(var(--primary) / 0.15)' : 'transparent',
+      color: state.isSelected ? 'hsl(var(--primary-foreground))' : 'hsl(var(--foreground))',
+      '&:active': { backgroundColor: 'hsl(var(--primary))' },
+    }),
+    menuList: (base: any) => ({ ...base, maxHeight: '128px', overflowY: 'auto' as const, WebkitOverflowScrolling: 'touch' }),
+  };
+  // Billing form: input boxes get a light (white in dark mode) outline so they stand out.
+  const FIELD_BORDER = 'hsl(var(--foreground) / 0.6)';
+  const formSelectStyles = {
+    ...mainBillingMenuStyles,
+    control: (base: any, state: any) => ({ ...reactSelectStyles.control(base, state), borderColor: state.isFocused ? 'hsl(var(--ring))' : FIELD_BORDER }),
   };
 
   const customerOptions = useMemo(() =>
@@ -1031,17 +1079,17 @@ export default function BoxBillingPage() {
 
 
   return (
-    <div className="flex flex-col gap-4 pb-2 w-full max-w-full overflow-x-hidden lg:h-[calc(100vh-80px)] lg:overflow-hidden">
+    <div className="box-billing-root flex flex-col gap-4 pb-2 w-full max-w-full overflow-x-hidden lg:pb-0 lg:overflow-hidden">
       <div className="grid items-start gap-4 lg:grid-cols-2 lg:gap-8 lg:h-full lg:overflow-hidden">
         {/* Left Side: Operations */}
-        <div className="flex flex-col section-box w-full min-w-0 lg:h-full lg:overflow-y-auto custom-scrollbar">
-          <Card className="flex flex-col border-none shadow-none bg-transparent lg:h-full">
-            <CardHeader className="flex flex-col items-start gap-4 sm:flex-row sm:items-start sm:justify-between pb-2">
+        <div className="flex flex-col section-box w-full min-w-0 lg:h-full lg:overflow-hidden lg:!py-2">
+          <Card className="flex flex-col border-none shadow-none bg-transparent [&_input:not([readonly])]:border-foreground/60 [&_textarea]:border-foreground/60 lg:h-full lg:min-h-0 2xl:text-[17px] 2xl:[&_label]:text-[17px] 2xl:[&_input]:text-lg 2xl:[&_input]:h-12 2xl:[&_textarea]:text-lg 2xl:[&_textarea]:h-12 2xl:[&_td]:text-base 2xl:[&_th]:text-[15px]">
+            <CardHeader className="flex flex-col items-start gap-4 sm:flex-row sm:items-start sm:justify-between pb-2 lg:items-end lg:px-4 lg:pt-2 lg:pb-1">
               <div className="min-w-0">
-                <CardTitle className="font-headline break-words text-lg sm:text-xl">{activeBillId ? `Editing Box Bill ${activeBillId}` : 'Box Billing'}</CardTitle>
-                <CardDescription>Manage customer box transactions.</CardDescription>
+                <CardTitle className="font-headline break-words text-lg sm:text-xl 2xl:text-2xl">{activeBillId ? `Editing Box Bill ${activeBillId}` : 'Box Billing'}</CardTitle>
+                <CardDescription className="lg:hidden 2xl:block 2xl:text-base">Manage customer box transactions.</CardDescription>
               </div>
-              <div className="flex flex-col items-stretch gap-3 w-full sm:w-auto sm:items-end">
+              <div className="flex flex-col items-stretch gap-3 w-full sm:w-auto sm:items-end lg:flex-row lg:items-end 2xl:[&_button]:text-base 2xl:[&_button]:h-12">
                 <div className="grid gap-2 w-full sm:w-[200px]">
                   <Label>Date</Label>
                   <Popover>
@@ -1059,14 +1107,18 @@ export default function BoxBillingPage() {
                     </PopoverContent>
                   </Popover>
                 </div>
-                <Button variant="outline" size="sm" onClick={handleNewBill} className="w-full h-[44px] sm:w-[200px]">
+                <Button variant="outline" size="sm" onClick={handleNewBill} className="w-full h-[44px] sm:w-[200px] lg:w-[150px]">
                   <FilePlus className="mr-2 h-4 w-4" /> New Bill
                 </Button>
               </div>
             </CardHeader>
-            <CardContent className="p-4 md:p-6 grid gap-4 flex-1">
-              <div className="grid gap-2">
+            <CardContent ref={fitOuterRef} className="p-4 md:p-6 grid gap-4 flex-1 lg:block lg:min-h-0 lg:overflow-hidden lg:px-4 lg:py-0">
+            <div ref={fitInnerRef} className="contents lg:flex lg:flex-col lg:gap-3 lg:py-2">
+              <div className="grid gap-2 lg:relative">
                 <Label>Customer</Label>
+                <div className="hidden lg:block lg:absolute lg:right-0 lg:top-0 italic text-sm text-muted-foreground font-semibold leading-none">
+                  Opening Balance: {selectedCustomerId ? (openingBoxBalances[selectedCustomerId] || 0) : 0}
+                </div>
                 <ReactSelect
                   ref={customerSelectRef}
                   instanceId="box-billing-customer-select"
@@ -1080,25 +1132,23 @@ export default function BoxBillingPage() {
                     setSelectedCustomerId(option ? option.value : '');
                     if (option) setTimeout(() => document.getElementById('todays-fish-box-input')?.focus(), 100);
                   }}
-                  styles={reactSelectStyles}
-                  menuPortalTarget={isMounted ? document.body : null}
-                  menuPosition="fixed"
+                  styles={formSelectStyles}
                 />
               </div>
 
-              <div className="italic text-sm text-muted-foreground font-semibold mt-1">
+              <div className="italic text-sm text-muted-foreground font-semibold mt-1 lg:hidden">
                 Opening Balance: {selectedCustomerId ? (openingBoxBalances[selectedCustomerId] || 0) : 0}
               </div>
 
-              <Separator className="my-2" />
+              <Separator className="my-2 lg:hidden" />
 
               <div className="flex flex-col gap-3">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:gap-3">
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-3">
+                  <div className="grid gap-1.5 min-w-0 lg:content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Prev Balance Box">Prev Balance</Label>
                     <Input type="number" value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                  <div className="grid gap-1.5 min-w-0 lg:content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Today's Fish Box">Today's Box</Label>
                     <Input
                       id="todays-fish-box-input"
@@ -1125,14 +1175,14 @@ export default function BoxBillingPage() {
                       disabled={!selectedCustomerId || !date}
                     />
                     {selectedCustomerId && localTfText !== '' && (
-                      <span className="text-[10px] text-muted-foreground italic pl-1 leading-none mt-1">Press Enter to Add an Entry</span>
+                      <span className="text-[10px] text-muted-foreground italic pl-1 leading-none mt-1 lg:hidden">Press Enter to Add an Entry</span>
                     )}
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                  <div className="grid gap-1.5 min-w-0 lg:content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Total Box">Total Box</Label>
                     <Input readOnly value={tb} className="bg-muted font-bold h-11 lg:h-10" tabIndex={-1} />
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                  <div className="grid gap-1.5 min-w-0 lg:content-start lg:relative">
                   <Label className="text-xs sm:text-sm truncate" title="Empty Box">Empty Box</Label>
                     <Input 
                       type="number" 
@@ -1143,27 +1193,27 @@ export default function BoxBillingPage() {
                       className="h-11 lg:h-10"
                     />
                     {entryEmptyBoxTotal > 0 && (
-                      <span className="text-[13px] font-bold italic text-muted-foreground pl-1 leading-none mt-1">
-                        +{entryEmptyBoxTotal} from entries
+                      <span title={`+${entryEmptyBoxTotal} from entries`} className="text-[13px] font-bold italic text-muted-foreground pl-1 leading-none mt-1 lg:absolute lg:right-2 lg:bottom-0 lg:mt-0 lg:pl-0 lg:h-10 2xl:h-12 lg:flex lg:items-center lg:pointer-events-none lg:text-orange-500 lg:not-italic">
+                        +{entryEmptyBoxTotal}<span className="lg:hidden">&nbsp;from entries</span>
                       </span>
                     )}
                   </div>
-                  <div className="col-span-2 grid gap-1.5 min-w-0 sm:col-span-1 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                  <div className="col-span-2 grid gap-1.5 min-w-0 sm:col-span-1 lg:content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Balance Box">Balance Box</Label>
                     <Input readOnly value={bb} className="bg-muted font-bold text-primary h-11 text-base lg:h-10 lg:text-sm" tabIndex={-1} />
                   </div>
                 </div>
-                <div className="flex justify-center sm:justify-start w-full mt-1">
+                <div className="flex justify-center sm:justify-start w-full mt-1 lg:hidden">
                 <Button variant="outline" onClick={handleSharePDF} disabled={!selectedCustomerId || isSavingAndPrinting} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 px-6 sm:w-auto">
                 <Share className="mr-2 h-4 w-4" /> {isSavingAndPrinting ? 'Preparing PDF...' : 'Share (PDF)'}
                   </Button>
                 </div>
               </div>
 
-              <Separator className="my-2" />
+              <Separator className="my-2 lg:hidden" />
 
-              <div className="grid gap-4">
-                <div className="grid gap-2">
+              <div className="grid gap-4 lg:grid-cols-4 lg:gap-3">
+                <div className="grid gap-2 lg:content-start">
                   <Label>Description</Label>
                   <textarea
                     ref={descriptionRef}
@@ -1175,10 +1225,10 @@ export default function BoxBillingPage() {
                         driverMobileRef.current?.focus();
                       }
                     }}
-                    className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    className="flex min-h-[80px] lg:min-h-0 lg:h-10 lg:resize-none w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 lg:col-span-3 lg:gap-3">
                   <div className="grid gap-2">
                     <Label>Driver Mobile No</Label>
                     <Input ref={driverMobileRef} value={driverMobile} onChange={e => setDriverMobile(e.target.value)} onKeyDown={e => handleKeyDown(e, driverNameRef)} className="h-11 sm:h-10" />
@@ -1196,9 +1246,9 @@ export default function BoxBillingPage() {
 
               {/* Entries Panel - visible even before save (shows local entries) */}
               {(activeBillId || localEntries.length > 0) && (
-                <div className="mt-4 border rounded-md overflow-hidden">
+                <div className="mt-4 border rounded-md overflow-hidden lg:mt-0 lg:shrink-0">
                   <div 
-                    className="flex justify-between items-center p-3 bg-muted/50 cursor-pointer hover:bg-muted"
+                    className="flex justify-between items-center p-3 bg-muted/50 cursor-pointer hover:bg-muted lg:py-2 lg:shrink-0"
                     onClick={() => setIsEntriesPanelOpen(!isEntriesPanelOpen)}
                     tabIndex={-1}
                   >
@@ -1290,15 +1340,15 @@ export default function BoxBillingPage() {
                             const creator = users.find(u => u.id === entry.createdBy);
                             return (
                               <TableRow key={entry.id}>
-                                <TableCell className="py-2 px-2">{format(eDate, 'hh:mm a')}</TableCell>
-                                <TableCell className="py-2 px-2">{creator?.username || entry.createdBy}</TableCell>
-                                <TableCell className="py-2 px-2 text-right font-bold text-green-600">
+                                <TableCell className="py-2 lg:py-1 px-2">{format(eDate, 'hh:mm a')}</TableCell>
+                                <TableCell className="py-2 lg:py-1 px-2">{creator?.username || entry.createdBy}</TableCell>
+                                <TableCell className="py-2 lg:py-1 px-2 text-right font-bold text-green-600">
                                   {(entry.boxesAdded && entry.boxesAdded !== 0) ? entry.boxesAdded : '-'}
                                 </TableCell>
-                                <TableCell className="py-2 px-2 text-right font-bold text-orange-500">
+                                <TableCell className="py-2 lg:py-1 px-2 text-right font-bold text-orange-500">
                                   {entry.emptyBoxesAdded ? entry.emptyBoxesAdded : '-'}
                                 </TableCell>
-                                <TableCell className="py-2 px-2 text-right">
+                                <TableCell className="py-2 lg:py-1 px-2 text-right">
                                   <div className="flex justify-end gap-1">
                                      {/* Creator/Admin can edit any entry regardless of who created it. */}
                                     <Button tabIndex={-1} variant="ghost" size="icon" className="h-6 w-6" onClick={(e) => {
@@ -1326,19 +1376,19 @@ export default function BoxBillingPage() {
                           {/* Virtual pending row for the manual empty box — shown before Save */}
                           {manualEmpty > 0 && !localEntries.some(e => e.isManualEmpty) && (
                             <TableRow className="bg-amber-50 dark:bg-amber-950/20">
-                              <TableCell className="py-2 px-2 text-xs text-amber-600 italic">Pending</TableCell>
-                              <TableCell className="py-2 px-2 text-xs text-amber-600 italic">—</TableCell>
-                              <TableCell className="py-2 px-2 text-right text-amber-600 italic">—</TableCell>
-                              <TableCell className="py-2 px-2 text-right font-bold text-orange-500">
+                              <TableCell className="py-2 lg:py-1 px-2 text-xs text-amber-600 italic">Pending</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-xs text-amber-600 italic">—</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-right text-amber-600 italic">—</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-right font-bold text-orange-500">
                                 {manualEmpty}
                               </TableCell>
-                              <TableCell className="py-2 px-2 text-right text-xs text-amber-600 italic">Not saved</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-right text-xs text-amber-600 italic">Not saved</TableCell>
                             </TableRow>
                           )}
                           <TableRow className="bg-muted/50 border-t-2">
-                            <TableCell colSpan={2} className="py-2 px-2 font-bold text-right">Total Added</TableCell>
-                            <TableCell className="py-2 px-2 font-bold text-right text-green-600 text-base">{activeTotalAdded}</TableCell>
-                            <TableCell className="py-2 px-2 font-bold text-right text-orange-500 text-base">
+                            <TableCell colSpan={2} className="py-2 lg:py-1 px-2 font-bold text-right">Total Added</TableCell>
+                            <TableCell className="py-2 lg:py-1 px-2 font-bold text-right text-green-600 text-base">{activeTotalAdded}</TableCell>
+                            <TableCell className="py-2 lg:py-1 px-2 font-bold text-right text-orange-500 text-base">
                               {activeTotalEmptyAdded + ((!localEntries.some(e => e.isManualEmpty) && manualEmpty > 0) ? manualEmpty : 0)}
                             </TableCell>
                             <TableCell></TableCell>
@@ -1350,10 +1400,11 @@ export default function BoxBillingPage() {
                   )}
                 </div>
               )}
+            </div>
             </CardContent>
             
-            <CardFooter className="flex flex-col items-stretch gap-2 border-t pt-4 sm:items-end">
-            <div className="flex flex-col gap-2 w-full sm:flex-row sm:flex-wrap sm:justify-end">
+            <CardFooter className="flex flex-col items-stretch gap-2 border-t pt-4 sm:items-end lg:shrink-0 lg:mt-auto lg:px-4 lg:pt-3 lg:pb-2">
+            <div className="flex flex-col gap-2 w-full sm:flex-row sm:flex-wrap sm:justify-end lg:flex-nowrap lg:[&>button]:flex-1 lg:[&>button]:min-w-0 lg:[&>button]:px-2 2xl:[&_button]:text-base 2xl:[&_button]:h-12">
                 {/* Navigation arrows: own row on mobile, inline from sm up */}
                 <div className="flex items-center justify-between gap-2 sm:contents">
                   <Button variant="outline" className="nav-btn nav-btn-mobile" onClick={goToFirstBillOfDay} disabled={sortedBills.length === 0 || isSaving} tabIndex={-1}>{"<<"}</Button>
@@ -1384,8 +1435,8 @@ export default function BoxBillingPage() {
           <Card className="section-box flex flex-col lg:h-full lg:overflow-hidden">
             <CardHeader className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between pb-2">
               <div>
-                <CardTitle className="font-headline text-lg sm:text-xl">Box Bill History</CardTitle>
-                <CardDescription>View past bills. Double-click to load.</CardDescription>
+                <CardTitle className="font-headline text-lg sm:text-xl 2xl:text-2xl">Box Bill History</CardTitle>
+                <CardDescription className="2xl:text-base">View past bills. Double-click to load.</CardDescription>
               </div>
               {selectedBills.size > 0 && (currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
                 <Button variant="destructive" onClick={handleDeleteSelected} className="w-full min-h-[44px] sm:w-auto">
@@ -1404,9 +1455,7 @@ export default function BoxBillingPage() {
                     onChange={(option) => setHistorySelectedCustomer(option ? option.value : '')}
                     isClearable
                     placeholder="Filter by customer..."
-                    styles={reactSelectStyles}
-                    menuPortalTarget={isMounted ? document.body : null}
-                    menuPosition="fixed"
+                    styles={mainBillingMenuStyles}
                   />
                 </div>
                 <div className="grid gap-1.5 w-full md:w-auto">
@@ -1473,12 +1522,11 @@ export default function BoxBillingPage() {
               </div>
 
               {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto rounded-md border">
-                <Table className="w-full text-sm">
+              <div className="hidden md:block overflow-x-auto rounded-md border border-foreground/60">
+                <Table className="w-full text-sm 2xl:text-base [&_tr]:border-foreground/60 lg:[&_th]:px-1.5 lg:[&_td]:px-1.5 2xl:[&_th]:px-2 2xl:[&_td]:px-2">
                   <TableHeader>
                     <TableRow>
                       {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && <TableHead className="w-10 px-2"></TableHead>}
-                      <TableHead className="px-2">Bill No</TableHead>
                       <TableHead className="px-2">Date</TableHead>
                       <TableHead className="px-2">Customer</TableHead>
                       <TableHead className="px-2 text-right">Prev Bal</TableHead>
@@ -1501,15 +1549,14 @@ export default function BoxBillingPage() {
                                 setSelectedBills(newSet);
                               }} /></TableCell>
                             )}
-                            <TableCell className="font-medium px-2">{bill.id}</TableCell>
                             <TableCell className="px-2 whitespace-nowrap">{format(bDate, 'dd-MM-yyyy')}</TableCell>
-                            <TableCell className="px-2 truncate max-w-[120px]">{bill.customerName}</TableCell>
+                            <TableCell className="px-2 truncate max-w-[170px] 2xl:max-w-[240px]">{bill.customerName}</TableCell>
                             <TableCell className="px-2 text-right font-mono">{bill.prevBalanceBox}</TableCell>
                             <TableCell className="px-2 text-right font-mono">{bill.todaysFishBox}</TableCell>
                             <TableCell className="px-2 text-right font-mono">{bill.emptyBox}</TableCell>
                             <TableCell className="px-2 text-right font-mono font-bold text-primary">{bill.balanceBox}</TableCell>
                             <TableCell className="px-2 text-center">
-                              <Button tabIndex={-1} variant="ghost" size="sm" className="h-8 text-xs font-semibold hover:bg-primary/10 text-primary" onClick={(e) => {
+                              <Button tabIndex={-1} variant="ghost" size="sm" className="h-8 text-xs font-semibold hover:bg-primary/10 text-primary lg:px-1.5 2xl:px-3" onClick={(e) => {
                                 e.stopPropagation();
                                 setManageEntriesBillId(bill.id);
                               }}>
@@ -1519,7 +1566,7 @@ export default function BoxBillingPage() {
                           </TableRow>
                         );
                       })
-                    ) : <TableRow><TableCell colSpan={9} className="h-24 text-center">No results found.</TableCell></TableRow>}
+                    ) : <TableRow><TableCell colSpan={8} className="h-24 text-center">No results found.</TableCell></TableRow>}
                   </TableBody>
                 </Table>
               </div>
@@ -1696,6 +1743,24 @@ export default function BoxBillingPage() {
       </AlertDialog>
       
       <style jsx global>{`
+        /* Box Billing fits one screen on desktop. The whole page (both cards) is
+           scaled by screen WIDTH, which is what limits it (the fields and buttons
+           must fit side by side); height is divided by the same factor so it still
+           fills the screen exactly. Only very short screens are scaled down further. */
+        @media (min-width: 1024px) {
+          .box-billing-root { --bz: 0.84; zoom: var(--bz); height: calc((100vh - 80px) / var(--bz)); }
+        }
+        @media (min-width: 1200px) { .box-billing-root { --bz: 0.9; } }
+        @media (min-width: 1340px) { .box-billing-root { --bz: 1; } }
+        @media (min-width: 1500px) { .box-billing-root { --bz: 1.1; } }
+        @media (min-width: 1800px) { .box-billing-root { --bz: 1.15; } }
+        /* Sidebar open (16rem less width): same steps, shifted by 256px. */
+        @media (min-width: 1024px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 0.76; } }
+        @media (min-width: 1456px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 0.9; } }
+        @media (min-width: 1680px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 1; } }
+        @media (min-width: 1756px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 1.1; } }
+        @media (min-width: 2056px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 1.15; } }
+        @media (min-width: 1024px) and (max-height: 559px) { .box-billing-root, body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 0.76; } }
         .nav-btn {
           width: 40px;
           padding: 0;
