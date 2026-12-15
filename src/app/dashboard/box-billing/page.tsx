@@ -1221,7 +1221,7 @@ export default function BoxBillingPage() {
                   </div>
                 </div>
                 <div className="flex justify-center sm:justify-start w-full mt-1 lg:hidden">
-                <Button variant="outline" onClick={handleSharePDF} disabled={!selectedCustomerId || isSavingAndPrinting} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 px-6 sm:w-auto">
+                <Button variant="outline" onClick={handleSharePDF} disabled={!selectedCustomerId || isSavingAndPrinting} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 hover:text-green-800 dark:text-green-400 dark:hover:bg-green-600 dark:hover:text-white px-6 sm:w-auto">
                 <Share className="mr-2 h-4 w-4" /> {isSavingAndPrinting ? 'Preparing PDF...' : 'Share (PDF)'}
                   </Button>
                 </div>
@@ -1437,7 +1437,7 @@ export default function BoxBillingPage() {
                   <Save className="mr-2 h-4 w-4" /> {isSaving ? "Saving..." : "Save Bill"}
                 </Button>
 
-                <Button ref={shareBtnRef} variant="outline" onClick={handleSharePDF} disabled={!selectedCustomerId || isSavingAndPrinting || isSaving} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 sm:w-auto sm:order-3">
+                <Button ref={shareBtnRef} variant="outline" onClick={handleSharePDF} disabled={!selectedCustomerId || isSavingAndPrinting || isSaving} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 hover:text-green-800 dark:text-green-400 dark:hover:bg-green-600 dark:hover:text-white sm:w-auto sm:order-3">
                   <Share className="mr-2 h-4 w-4" /> {isSavingAndPrinting ? 'Preparing PDF...' : 'Share (PDF)'}
                 </Button>
 
