@@ -525,6 +525,23 @@ export default function BoxBillingPage() {
     setFilteredHistoryBills(results);
   }, [boxBills, historySelectedCustomer, historyDate]);
 
+  // Desktop: when the open bill changes (< > << >> or double-click), smoothly scroll
+  // the History list so that bill's row sits in the middle of the list.
+  const historyScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = historyScrollRef.current;
+    if (!activeBillId || !box || !window.matchMedia('(min-width: 1024px)').matches) return;
+    const t = setTimeout(() => {
+      const row = box.querySelector<HTMLElement>(`[data-bill-id="${activeBillId}"]`);
+      if (!row) return;
+      const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+      const scale = b.height / (box.offsetHeight || b.height) || 1; // page zoom
+      const target = box.scrollTop + (r.top - b.top + r.height / 2 - b.height / 2) / scale;
+      box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+    }, 50);
+    return () => clearTimeout(t);
+  }, [activeBillId]); // only when a different bill is opened, not on every list refresh
+
   const handleNewBillConfirmed = () => {
     router.replace('/dashboard/box-billing');
     setSelectedCustomerId('');
@@ -1444,7 +1461,7 @@ export default function BoxBillingPage() {
                 </Button>
               )}
             </CardHeader>
-            <CardContent className="p-4 md:p-6 flex-1 lg:overflow-y-auto custom-scrollbar">
+            <CardContent ref={historyScrollRef} className="p-4 md:p-6 flex-1 lg:overflow-y-auto custom-scrollbar">
               <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-end">
                 <div className="grid flex-1 gap-1.5 w-full">
                   <Label>Customer</Label>
@@ -1541,7 +1558,7 @@ export default function BoxBillingPage() {
                       filteredHistoryBills.map((bill) => {
                         const bDate = bill.billDate?.toDate ? bill.billDate.toDate() : new Date(bill.billDate);
                         return (
-                          <TableRow key={bill.id} className={cn("cursor-pointer hover:bg-muted/50", activeBillId === bill.id && "bg-muted")} onDoubleClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
+                          <TableRow key={bill.id} data-bill-id={bill.id} className={cn("cursor-pointer hover:bg-muted/50", activeBillId === bill.id && "bg-muted")} onDoubleClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
                             {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
                               <TableCell className="px-2"><Checkbox tabIndex={-1} checked={selectedBills.has(bill.id)} onCheckedChange={(checked) => {
                                 const newSet = new Set(selectedBills);
