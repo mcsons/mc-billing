@@ -1427,15 +1427,16 @@ export default function BillingPage() {
       toast({ variant: 'destructive', title: 'Cannot Share', description: 'Please add at least one item.' });
       return;
     }
-    setLoading(true, 'Preparing PDF...');
+    setLoading(true, 'Preparing image...');
     const savedData = await handleSaveAndGetData();
     setLoading(false);
     if (!savedData) return;
-    // Open the A4 print page with share=pdf flag — it auto-triggers the Web Share API
+    // Open the bill print page (4-inch view) with the share flag — it shows a
+    // "Share via WhatsApp" bar that shares the bill as an image.
     // NOTE: intentionally NOT calling performReset() — sharing is read-only,
     // the user should be able to continue editing the same bill after sharing.
     sessionStorage.setItem('billPrintData', JSON.stringify(savedData));
-    window.open(`/print/bill?paper=a4&share=pdf`, '_blank');
+    window.open(`/print/bill?paper=thermal&share=pdf`, '_blank');
   };
 
   const handlePrintModalAction = async (action: string) => {
@@ -2396,7 +2397,7 @@ export default function BillingPage() {
                 </div>
 
                 {/* Desktop/tablet buttons, one right-aligned row:
-                    << < Save | Print 4' | Print 3' > >> Share (bill PDF to WhatsApp).
+                    << < Save | Print 4' | Print 3' > >> Share (bill image to WhatsApp).
                     On a very narrow panel the row may wrap rather than overflow. */}
                 <div className="hidden md:flex flex-wrap items-center justify-end gap-2 lg:gap-1.5 lg:mt-2 [&_.nav-btn]:min-w-[3rem] lg:[&_button]:h-11 lg:[&_button]:text-base">
                   <Button variant="outline" className="nav-btn lg:px-4" onClick={goToFirstBillOfDay} disabled={sortedBills.length === 0}>{"<<"}</Button>
@@ -2425,7 +2426,7 @@ export default function BillingPage() {
                     variant="outline"
                     onClick={handleSharePDF}
                     disabled={!selectedCustomerId}
-                    title="Share bill PDF on WhatsApp"
+                    title="Share bill image on WhatsApp"
                     className="lg:px-3 border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950"
                   >
                     <Share className="mr-2 h-4 w-4" /> Share
@@ -2664,7 +2665,7 @@ export default function BillingPage() {
               */}
               <DropdownMenuItem onClick={handlePrint3Inch}><Printer className="mr-2 h-4 w-4" /><span>Print 3-Inch</span></DropdownMenuItem>
               <DropdownMenuItem onClick={handleShareWhatsApp}><Share className="mr-2 h-4 w-4" /><span>Share WhatsApp</span></DropdownMenuItem>
-              <DropdownMenuItem onClick={handleSharePDF}><Share className="mr-2 h-4 w-4" /><span>Share (PDF)</span></DropdownMenuItem>
+              <DropdownMenuItem onClick={handleSharePDF}><Share className="mr-2 h-4 w-4" /><span>Share (Image)</span></DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

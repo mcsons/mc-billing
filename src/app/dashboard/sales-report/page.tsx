@@ -294,7 +294,7 @@ export default function ReportsPage() {
                         </Button>
                         <Button variant="outline" onClick={handleSharePDF} disabled={!reportMode} className="w-full sm:flex-1 h-[44px] border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">
                             <Share className="mr-2 h-4 w-4" />
-                            Share (PDF)
+                            Share (Image)
                         </Button>
                     </div>
                 </CardContent>
@@ -360,7 +360,7 @@ export default function ReportsPage() {
                             <Printer className="mr-2 h-4 w-4" /> Print
                         </Button>
                         <Button variant="outline" onClick={handleSharePDF} className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">
-                            <Share className="mr-2 h-4 w-4" /> Share (PDF)
+                            <Share className="mr-2 h-4 w-4" /> Share (Image)
                         </Button>
                     </CardFooter>
                 </Card>
@@ -422,7 +422,7 @@ export default function ReportsPage() {
                             <Printer className="mr-2 h-4 w-4" /> Print
                         </Button>
                         <Button variant="outline" onClick={handleSharePDF} className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">
-                            <Share className="mr-2 h-4 w-4" /> Share (PDF)
+                            <Share className="mr-2 h-4 w-4" /> Share (Image)
                         </Button>
                     </CardFooter>
                 </Card>
@@ -480,7 +480,7 @@ export default function ReportsPage() {
                             <Printer className="mr-2 h-4 w-4" /> Print
                         </Button>
                         <Button variant="outline" onClick={handleSharePDF} className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">
-                            <Share className="mr-2 h-4 w-4" /> Share (PDF)
+                            <Share className="mr-2 h-4 w-4" /> Share (Image)
                         </Button>
                     </CardFooter>
                 </Card>

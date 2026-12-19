@@ -183,7 +183,7 @@ export default function PaymentsPage() {
         }
 
         if (paper === 'share') {
-            window.open(`/print/cust-statement?paper=a4&share=true`, '_blank');
+            window.open(`/print/cust-statement?paper=thermal&share=true`, '_blank');
         } else {
             window.open(`/print/cust-statement?paper=${paper}`, '_blank');
         }
@@ -465,7 +465,7 @@ export default function PaymentsPage() {
                     <CardFooter className="flex-wrap gap-2">
                         <Button onClick={() => openPaymentsPrint('thermal')}>🧾 Print Receipt (106mm)</Button>
                         <Button variant="outline" onClick={() => openPaymentsPrint('a4')}>📄 Print A4 Statement</Button>
-                        <Button variant="outline" onClick={() => openPaymentsPrint('share')} className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">📤 Share PDF</Button>
+                        <Button variant="outline" onClick={() => openPaymentsPrint('share')} className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">📤 Share Image</Button>
                     </CardFooter>
                 </Card>
 

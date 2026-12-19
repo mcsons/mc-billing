@@ -22,6 +22,8 @@ interface PrintData {
     prevBalance: number;
     finalBalance: number;
     paymentMode?: string;
+    /** One entry per payment when several were recorded together (amount + mode). */
+    entries?: { amount: number; mode: string }[];
 }
 
 function PrintPaymentReceiptContent() {
@@ -32,6 +34,8 @@ function PrintPaymentReceiptContent() {
   const [printedDate, setPrintedDate] = useState<Date>(new Date());
   const [isSharing, setIsSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
+  /** true while printing on 3-inch paper (Print 3'); otherwise the 4-inch layout. */
+  const [print3, setPrint3] = useState(false);
   /** Opened via a "Share" button: show the share banner (sharing still needs a tap). */
   const autoShare = searchParams.get('share') === 'pdf';
 
@@ -151,6 +155,12 @@ function PrintPaymentReceiptContent() {
 
   const bDate = new Date(receivedDate);
   const isValidDate = !isNaN(bDate.getTime());
+  // Receipt lines: every payment recorded together, or the single payment.
+  const rows = printData.entries?.length
+    ? printData.entries
+    : [{ amount: receivedCash, mode: paymentMode || 'Cash' }];
+  const receivedLabel = rows.length > 1 ? 'Total Received (-)' : 'Received (-)';
+  const rowDate = isValidDate ? format(bDate, 'dd-MM-yy') : '-';
 
   return (
     <div>
@@ -198,16 +208,32 @@ function PrintPaymentReceiptContent() {
                 ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Preparing...</>
                 : <><Share2 className="mr-2 h-4 w-4" /> Share (PDF)</>}
             </Button>
+            {/* Print 3': the same receipt on 3-inch paper (only the page size differs). */}
+            <Button
+              className="bg-blue-600 text-white font-semibold hover:bg-blue-500 focus-visible:ring-blue-400"
+              onClick={() => {
+                setPrint3(true);
+                setTimeout(() => {
+                  window.print();
+                  setTimeout(() => setPrint3(false), 500);
+                }, 100);
+              }}
+            >
+              <Printer className="mr-2 h-4 w-4" />
+              Print 3&apos;
+            </Button>
             <Button onClick={() => window.print()}>
               <Printer className="mr-2 h-4 w-4" />
               Print
             </Button>
           </div>
         </div>
-        <div className={`print-root ${paper}`}>
+        {/* 3-inch roll: no page margins (the printer's roll width governs). */}
+        {print3 && <style>{'@media print { @page { size: auto; margin: 0; } }'}</style>}
+        <div className={`print-root ${print3 ? 'three' : paper}`}>
           <div id="print-area">
             <header className="text-center">
-              {paper === 'thermal' && <img src="/bill-logo.png" alt="M.C & Sons logo" className="bill-logo" />}
+              {(paper === 'thermal' || print3) && <img src="/bill-logo.png" alt="M.C & Sons logo" className="bill-logo" />}
               <h1 className="header-title">M.C & SONS FISH COMPANY</h1>
               <p className="header-sub">
                 No. 1, Fish Market, Palladam Road,
@@ -234,27 +260,31 @@ function PrintPaymentReceiptContent() {
             <Table className="print-table">
               <TableHeader>
                 <TableRow>
-                  <TableCell colSpan={2} className="p-0">
+                  <TableCell colSpan={3} className="p-0">
                     <div className="table-header-line"></div>
                   </TableCell>
                 </TableRow>
                 <TableRow>
                   <TableHead className="col-date">Received Date</TableHead>
-                  <TableHead className="col-received text-right">Received Cash</TableHead>
+                  <TableHead className="col-mode">Mode</TableHead>
+                  <TableHead className="col-received text-right">Received</TableHead>
                 </TableRow>
                  <TableRow>
-                  <TableCell colSpan={2} className="p-0">
+                  <TableCell colSpan={3} className="p-0">
                     <div className="table-header-line"></div>
                   </TableCell>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                 <TableRow>
-                    <TableCell className="col-date">{isValidDate ? format(bDate, 'dd-MM-yy') : '-'}</TableCell>
+                 {rows.map((r, i) => (
+                 <TableRow key={i}>
+                    <TableCell className="col-date">{rowDate}</TableCell>
+                    <TableCell className="col-mode">{r.mode || 'Cash'}</TableCell>
                     <TableCell className="col-received text-right">
-                        {receivedCash > 0 ? receivedCash.toFixed(2) : '-'}
+                        {r.amount > 0 ? r.amount.toFixed(2) : '-'}
                     </TableCell>
                 </TableRow>
+                 ))}
               </TableBody>
             </Table>
             
@@ -268,7 +298,7 @@ function PrintPaymentReceiptContent() {
                                 <td className="summary-value font-mono">₹{prevBalance.toFixed(2)}</td>
                             </tr>
                             <tr>
-                                <td className="summary-label">Cash Received (-)</td>
+                                <td className="summary-label">{receivedLabel}</td>
                                 <td className="summary-colon">:</td>
                                 <td className="summary-value font-mono">₹{receivedCash.toFixed(2)}</td>
                             </tr>
@@ -318,18 +348,20 @@ function PrintPaymentReceiptContent() {
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td style={{ padding: '4px 0' }}>{isValidDate ? format(bDate, 'dd-MM-yy') : '-'}</td>
-                <td style={{ padding: '4px 0' }}>{paymentMode || 'Cash'}</td>
-                <td style={{ padding: '4px 0', textAlign: 'right' }}>₹{receivedCash.toFixed(2)}</td>
+              {rows.map((r, i) => (
+              <tr key={i}>
+                <td style={{ padding: '4px 0' }}>{rowDate}</td>
+                <td style={{ padding: '4px 0' }}>{r.mode || 'Cash'}</td>
+                <td style={{ padding: '4px 0', textAlign: 'right' }}>₹{r.amount.toFixed(2)}</td>
               </tr>
+              ))}
             </tbody>
           </table>
           <div style={{ borderTop: '1px solid #000', margin: '6px 0 8px' }} />
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '15px' }}>
             <tbody>
               <tr><td style={{ padding: '2px 0' }}>Prev Balance</td><td style={{ width: '16px' }}>:</td><td style={{ textAlign: 'right' }}>₹{prevBalance.toFixed(2)}</td></tr>
-              <tr><td style={{ padding: '2px 0' }}>Received (-)</td><td>:</td><td style={{ textAlign: 'right' }}>₹{receivedCash.toFixed(2)}</td></tr>
+              <tr><td style={{ padding: '2px 0' }}>{receivedLabel}</td><td>:</td><td style={{ textAlign: 'right' }}>₹{receivedCash.toFixed(2)}</td></tr>
               <tr style={{ borderTop: '1px solid #000' }}>
                 <td style={{ padding: '4px 0', fontSize: '16px' }}>Final Balance</td><td>:</td>
                 <td style={{ textAlign: 'right', fontSize: '17px' }}>₹{finalBalance.toFixed(2)}</td>
@@ -480,8 +512,9 @@ function PrintPaymentReceiptContent() {
             vertical-align: top;
           }
           
-          .col-date { width: 50%; text-align: left; }
-          .col-received { width: 50%; text-align: right; }
+          .col-date { width: 36%; text-align: left; }
+          .col-mode { width: 28%; text-align: left; }
+          .col-received { width: 36%; text-align: right; }
 
           .summary-table {
             width: 100%;
@@ -522,6 +555,53 @@ function PrintPaymentReceiptContent() {
             font-weight: 800;
             font-style: italic;
           }
+        }
+
+        /* ===============================
+          3-INCH (Print 3') — same receipt, 64mm wide, sizes as the 3-inch bill.
+          Not inside @media print: the preview shows exactly what prints.
+        ================================ */
+        @media all {
+          .print-root.three { width: 64mm; max-width: 64mm; margin: 0; padding: 0; font-weight: 700; }
+          @media screen { .print-root.three { margin: 1rem auto; } }
+          .print-root.three, .print-root.three * {
+            font-family: Arial, 'Nirmala UI', Latha, 'Noto Sans Tamil', sans-serif !important;
+            color: #000;
+          }
+          .print-root.three #print-area {
+            width: 64mm; max-width: 64mm; box-sizing: border-box; padding: 3mm 0 8mm 0;
+            margin: 0 !important; overflow: hidden; background: white;
+          }
+          .print-root.three p { margin: 0; }
+          .print-root.three header { text-align: center; }
+          .print-root.three .bill-logo { display: block; width: 24mm; height: auto; margin: 0 auto 1.5mm; }
+          .print-root.three .header-title { font-size: 12.5pt !important; font-weight: 700; line-height: 1.25; white-space: normal; margin: 0; }
+          .print-root.three .header-sub { display: block; text-align: center; font-size: 9pt !important; font-weight: 700; line-height: 1.3; margin: 1px 0 0; }
+          .print-root.three .header-sub .city { display: block; }
+          .print-root.three .header-phone { margin-top: 2px; }
+          .print-root.three .hr-line { border-top: 1px solid #000; margin: 3px 0; }
+          .print-root.three .table-header-line { border-top: 1px solid #000; margin: 0; }
+          .print-root.three h2 { font-size: 10pt !important; font-weight: 700 !important; line-height: 1.3; margin: 2px 0 !important; text-align: center; }
+          .print-root.three .grid { display: flex !important; justify-content: space-between; align-items: flex-start; gap: 2mm; margin: 0 0 2px !important; }
+          .print-root.three .text-sm, .print-root.three .cust-name { font-size: 9pt !important; line-height: 1.35; font-weight: 700; }
+          .print-root.three .print-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+          .print-root.three .print-table th, .print-root.three .print-table td { border: none; padding: 1px 0; height: auto; vertical-align: top; }
+          .print-root.three .print-table thead th { font-size: 9pt !important; font-weight: 700 !important; white-space: normal; line-height: 1.2; color: #000; vertical-align: bottom; }
+          .print-root.three .print-table tbody td { font-size: 9pt !important; font-weight: 700 !important; }
+          .print-root.three .print-table tr { border: 0 !important; }
+          .print-root.three .col-date { width: 34%; text-align: left; }
+          .print-root.three .col-mode { width: 30%; text-align: left; overflow-wrap: anywhere; }
+          .print-root.three .col-received { width: 36%; text-align: right; }
+          .print-root.three .mt-2 { margin-top: 2px !important; }
+          .print-root.three .totals-section { width: 100% !important; max-width: none !important; }
+          .print-root.three .summary-table { width: 100%; border-collapse: collapse; font-size: 10pt !important; font-weight: 700; }
+          .print-root.three .summary-table td { padding: 1px 1px; }
+          .print-root.three .summary-label { text-align: left; white-space: nowrap; width: 1%; padding-right: 1.5mm !important; }
+          .print-root.three .summary-colon { width: 4mm; text-align: center; }
+          .print-root.three .summary-value { text-align: right; white-space: nowrap; font-size: 11pt !important; font-variant-numeric: tabular-nums; }
+          .print-root.three .summary-divider-row td { border-top: 1px solid #000; padding-top: 2px; }
+          .print-root.three .summary-final-balance td { font-size: 11pt !important; font-weight: 700; }
+          .print-root.three .print-footer { margin-top: 10px; text-align: left; font-size: 8pt; font-weight: 700; font-style: italic; }
         }
 
         /* ===============================

@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
-import { Save, X, Pencil, Trash2, Printer, Share2 } from 'lucide-react';
+import { Save, X, Pencil, Trash2, Printer, Share2, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useData } from '@/context/DataContext';
 import { useToast } from '@/hooks/use-toast';
@@ -46,6 +46,9 @@ export default function ReceivedPage() {
     const [paymentMode, setPaymentMode] = useState<string>('Cash');
     const [recordDate, setRecordDate] = useState<Date | undefined>(new Date());
     const [recordDateOpen, setRecordDateOpen] = useState(false);
+    // Extra payments (+ button): each has its own amount and mode, recorded as its own payment.
+    const [extraPays, setExtraPays] = useState<{ key: number; amount: string; mode: string }[]>([]);
+    const extraPayKey = useRef(0);
 
     // ── Edit modal ───────────────────────────────────────────────────────────
     const [editModalOpen, setEditModalOpen] = useState(false);
@@ -89,22 +92,43 @@ export default function ReceivedPage() {
     // ── Handlers ─────────────────────────────────────────────────────────────
     const recordSelectedCustomer = customers.find(c => c.id === recordSelectedCustomerId);
     const currentBalance = recordSelectedCustomerId ? customerBalances[recordSelectedCustomerId] || 0 : 0;
-    const newBalance = currentBalance - (parseFloat(amount) || 0);
+    const enteredTotal = (parseFloat(amount) || 0) + extraPays.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
+    const newBalance = currentBalance - enteredTotal;
+
+    /** All payments in the form (first row + rows added with +). Blank extra rows are skipped; null = invalid. */
+    const collectPayments = (): { amount: number; mode: string }[] | null => {
+        const first = parseFloat(amount);
+        if (!recordSelectedCustomerId || !first || isNaN(first)) return null;
+        const list = [{ amount: first, mode: paymentMode }];
+        for (const e of extraPays) {
+            if (e.amount.trim() === '') continue;
+            const v = parseFloat(e.amount);
+            if (isNaN(v) || v <= 0) return null;
+            list.push({ amount: v, mode: e.mode });
+        }
+        return list;
+    };
+    const resetRecordForm = () => {
+        setRecordSelectedCustomerId(''); setAmount(''); setNotes(''); setPaymentMode('Cash'); setRecordDate(new Date()); setExtraPays([]);
+    };
 
     const handleSubmitPayment = async () => {
-        const paymentAmount = parseFloat(amount);
-        if (!recordSelectedCustomerId || !paymentAmount || isNaN(paymentAmount)) {
-            toast({ variant: 'destructive', title: 'Invalid Payment', description: 'Please select a customer and enter a valid amount.' });
+        const list = collectPayments();
+        if (!list) {
+            toast({ variant: 'destructive', title: 'Invalid Payment', description: 'Please select a customer and enter valid amounts.' });
             return;
         }
+        const paymentAmount = list.reduce((s, p) => s + p.amount, 0);
 
         setIsSaving(true);
         setLoading(true, 'Recording Payment...');
 
         try {
-            await addPayment({ customerId: recordSelectedCustomerId, amount: paymentAmount, notes, paymentMode, date: recordDate });
-            toast({ title: 'Payment Recorded', description: `₹${formatINR(paymentAmount)} from ${recordSelectedCustomer?.name_en}.` });
-            setRecordSelectedCustomerId(''); setAmount(''); setNotes(''); setPaymentMode('Cash'); setRecordDate(new Date());
+            for (const p of list) {
+                await addPayment({ customerId: recordSelectedCustomerId, amount: p.amount, notes, paymentMode: p.mode, date: recordDate });
+            }
+            toast({ title: 'Payment Recorded', description: `₹${formatINR(paymentAmount)} from ${recordSelectedCustomer?.name_en}${list.length > 1 ? ` (${list.length} payments)` : ''}.` });
+            resetRecordForm();
         } catch (error) {
             toast({ variant: 'destructive', title: 'Error', description: 'Failed to record payment.' });
         } finally {
@@ -114,32 +138,37 @@ export default function ReceivedPage() {
     };
 
     const handleRecordAndPrint = async (share = false) => {
-        const paymentAmount = parseFloat(amount);
-        if (!recordSelectedCustomerId || !paymentAmount || isNaN(paymentAmount)) {
-            toast({ variant: 'destructive', title: 'Invalid Payment', description: 'Please select a customer and enter a valid amount.' });
+        const list = collectPayments();
+        if (!list) {
+            toast({ variant: 'destructive', title: 'Invalid Payment', description: 'Please select a customer and enter valid amounts.' });
             return;
         }
+        const paymentAmount = list.reduce((s, p) => s + p.amount, 0);
 
         setIsSaving(true);
         setLoading(true, 'Recording & Preparing Print...');
 
         try {
-            await addPayment({ customerId: recordSelectedCustomerId, amount: paymentAmount, notes, paymentMode, date: recordDate });
+            for (const p of list) {
+                await addPayment({ customerId: recordSelectedCustomerId, amount: p.amount, notes, paymentMode: p.mode, date: recordDate });
+            }
 
             const printData = {
                 customer: recordSelectedCustomer,
                 receivedDate: recordDate ? recordDate.toISOString() : new Date().toISOString(),
                 receivedCash: paymentAmount,
-                paymentMode: paymentMode,
+                paymentMode: list[0].mode,
+                // One line per payment (amount + mode) on the receipt and the shared PDF.
+                entries: list.map(p => ({ amount: p.amount, mode: p.mode })),
                 prevBalance: currentBalance,
-                finalBalance: newBalance
+                finalBalance: currentBalance - paymentAmount,
             };
 
             sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
             window.open(`/print/payment-receipt?paper=thermal${share ? '&share=pdf' : ''}`, '_blank');
 
-            toast({ title: 'Payment Recorded', description: `₹${formatINR(paymentAmount)} from ${recordSelectedCustomer?.name_en}.` });
-            setRecordSelectedCustomerId(''); setAmount(''); setNotes(''); setPaymentMode('Cash'); setRecordDate(new Date());
+            toast({ title: 'Payment Recorded', description: `₹${formatINR(paymentAmount)} from ${recordSelectedCustomer?.name_en}${list.length > 1 ? ` (${list.length} payments)` : ''}.` });
+            resetRecordForm();
         } catch (error) {
             toast({ variant: 'destructive', title: 'Error', description: 'Failed to record payment.' });
         } finally {
@@ -343,21 +372,53 @@ export default function ReceivedPage() {
                             <div className="text-right"><Label>New Balance</Label><p className="text-xl md:text-2xl font-bold font-mono">₹{formatINR(newBalance)}</p></div>
                         </div>
                     )}
+                    {/* Payments: amount + mode per row; + adds another payment (e.g. part Cash, part UPI). */}
                     <div className="grid gap-2">
-                        <Label htmlFor="amount">Payment Amount (₹)</Label>
-                        <Input id="amount" type="number" placeholder="0.00" value={amount} onChange={e => setAmount(e.target.value)} disabled={!recordSelectedCustomerId || isManager} className="w-full h-11 text-base" />
-                    </div>
-                    <div className="grid gap-2">
-                        <Label htmlFor="payment-mode">Payment Mode</Label>
-                        <Select value={paymentMode} onValueChange={(v: any) => setPaymentMode(v)} disabled={!recordSelectedCustomerId || isManager}>
-                            <SelectTrigger id="payment-mode" className="h-11 text-base"><SelectValue placeholder="Select Mode" /></SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="Cash">Cash</SelectItem>
-                                <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                                <SelectItem value="UPI">UPI</SelectItem>
-                                <SelectItem value="LESS">LESS</SelectItem>
-                            </SelectContent>
-                        </Select>
+                        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
+                            <Label htmlFor="amount">Payment Amount (₹)</Label>
+                            <Label htmlFor="payment-mode">Payment Mode</Label>
+                            <span />
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
+                            <Input id="amount" type="number" placeholder="0.00" value={amount} onChange={e => setAmount(e.target.value)} disabled={!recordSelectedCustomerId || isManager} className="w-full h-11 text-base" />
+                            <Select value={paymentMode} onValueChange={(v: any) => setPaymentMode(v)} disabled={!recordSelectedCustomerId || isManager}>
+                                <SelectTrigger id="payment-mode" className="h-11 text-base"><SelectValue placeholder="Select Mode" /></SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="Cash">Cash</SelectItem>
+                                    <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
+                                    <SelectItem value="UPI">UPI</SelectItem>
+                                    <SelectItem value="LESS">LESS</SelectItem>
+                                </SelectContent>
+                            </Select>
+                            <Button type="button" variant="outline" size="icon" className="h-11 w-11" title="Add another payment" aria-label="Add another payment"
+                                disabled={!recordSelectedCustomerId || isManager}
+                                onClick={() => setExtraPays(prev => [...prev, { key: ++extraPayKey.current, amount: '', mode: 'Cash' }])}>
+                                <Plus className="h-5 w-5" />
+                            </Button>
+                        </div>
+                        {extraPays.map((e, idx) => (
+                            <div key={e.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
+                                <Input type="number" placeholder="0.00" value={e.amount} aria-label={`Payment ${idx + 2} amount`} autoFocus
+                                    onChange={ev => setExtraPays(prev => prev.map(x => x.key === e.key ? { ...x, amount: ev.target.value } : x))}
+                                    disabled={isManager} className="w-full h-11 text-base" />
+                                <Select value={e.mode} onValueChange={(v: any) => setExtraPays(prev => prev.map(x => x.key === e.key ? { ...x, mode: v } : x))} disabled={isManager}>
+                                    <SelectTrigger className="h-11 text-base" aria-label={`Payment ${idx + 2} mode`}><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="Cash">Cash</SelectItem>
+                                        <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
+                                        <SelectItem value="UPI">UPI</SelectItem>
+                                        <SelectItem value="LESS">LESS</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                                <Button type="button" variant="ghost" size="icon" className="h-11 w-11 text-red-500" title="Remove this payment" aria-label="Remove this payment"
+                                    onClick={() => setExtraPays(prev => prev.filter(x => x.key !== e.key))}>
+                                    <X className="h-5 w-5" />
+                                </Button>
+                            </div>
+                        ))}
+                        {extraPays.length > 0 && (
+                            <p className="text-right font-semibold pr-14">Total: ₹{formatINR(enteredTotal)}</p>
+                        )}
                     </div>
                     <div className="grid gap-2">
                         <Label htmlFor="notes">Notes (Optional)</Label>

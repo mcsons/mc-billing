@@ -12,7 +12,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Customer, Transaction } from '@/lib/data';
-import { X, Printer, Share2, Loader2 } from 'lucide-react';
+import { X, Printer, Share2, Loader2, Image as ImageIcon } from 'lucide-react';
+import { sharePrintAreaAsImage, sharePendingImage } from '@/lib/share-image';
 import { format } from 'date-fns';
 
 interface PrintData {
@@ -28,9 +29,15 @@ function PrintPaymentsContent() {
   const paper = searchParams.get('paper') || 'thermal';
   /** true while printing on 3-inch paper (Print 3'); otherwise the chosen paper. */
   const [print3, setPrint3] = useState(false);
-  const layoutPaper = print3 ? 'thermal3' : paper;
+  /** Share (Image) briefly shows the normal 4-inch print layout to copy it (e.g. from the A4 view). */
+  const [imgLayout, setImgLayout] = useState(false);
+  const [isSharingImg, setIsSharingImg] = useState(false);
+  /** Picture finished after the share window was no longer allowed: show 'Share Image Now'. */
+  const [imgReady, setImgReady] = useState(false);
+  const layoutPaper = print3 ? 'thermal3' : imgLayout ? 'thermal' : paper;
   const [printData, setPrintData] = useState<PrintData | null>(null);
-  const [isSharing, setIsSharing] = useState(false);
+  /** Opened via the Share Image button on the Customer Statement page: show the share banner. */
+  const autoShare = searchParams.get('share') !== null;
   const [shareError, setShareError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -78,104 +85,70 @@ function PrintPaymentsContent() {
   const nettAmount = prevBalance + totalBilled;
   const finalBalance = nettAmount - totalReceived;
 
-  const formatINR = (value: number) => {
-    if (value == null || isNaN(value)) return '0.00';
-    return new Intl.NumberFormat('en-IN', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(value);
-  };
-
   // ─────────────────────────────────────────────────────────────
-  //  Share PDF: captures hidden #pdf-area-payments A4 div
+  //  Share (Image): the statement in the normal 4-inch print format, as a
+  //  PNG, through the Windows / phone share dialog.
   // ─────────────────────────────────────────────────────────────
-  const handleSharePDF = async () => {
-    const captureEl = document.getElementById('pdf-area-payments');
-    if (!captureEl || !printData) return;
-
-    setIsSharing(true);
+  const handleShareImage = async () => {
+    setIsSharingImg(true);
     setShareError(null);
-
+    const switchLayout = layoutPaper !== 'thermal';
     try {
-      const [html2canvasModule, jsPDFModule] = await Promise.all([
-        import('html2canvas'),
-        import('jspdf'),
-      ]);
-      const html2canvas = html2canvasModule.default;
-      const { jsPDF } = jsPDFModule;
-
-      const canvas = await html2canvas(captureEl, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-        windowWidth: captureEl.scrollWidth,
-        windowHeight: captureEl.scrollHeight,
+      if (switchLayout) { setImgLayout(true); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); }
+      const printArea = document.getElementById('print-area');
+      if (!printArea) return;
+      const from = dateRange?.from ? format(new Date(dateRange.from), 'dd-MM-yyyy') : '';
+      const result = await sharePrintAreaAsImage({
+        printArea,
+        rootClass: 'print-root rcpt four-inch',
+        fileName: `MC_Statement_${(customer?.name_en || 'customer').replace(/[^\w-]+/g, '_')}${from ? '_' + from : ''}.png`,
+        phone: customer?.phone,
+        title: 'Customer Statement - M.C & SONS',
+        afterCopy: () => setImgLayout(false),
       });
-
-      const imgData = canvas.toDataURL('image/jpeg', 0.95);
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const imgHeight = pageWidth * (canvas.height / canvas.width);
-
-      pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, Math.min(imgHeight, pageHeight));
-
-      const pdfBlob = pdf.output('blob');
-      const custName = customer?.name_en || 'Customer';
-      const fromStr = dateRange.from ? format(new Date(dateRange.from), 'dd-MM-yyyy') : '';
-      const toStr = dateRange.to ? format(new Date(dateRange.to), 'dd-MM-yyyy') : '';
-      const fileName = `MC_Statement_${custName}_${fromStr}.pdf`;
-      const file = new File([pdfBlob], fileName, { type: 'application/pdf' });
-      const phone = (customer?.phone || '').replace(/\D/g, '');
-      const waMessage =
-        `*M.C & SONS FISH COMPANY*\n*Customer Statement*\n\nCustomer: ${custName}\nPeriod: ${fromStr} to ${toStr}\n\nPlease find the attached statement PDF.\n\nThank you!`;
-      const waUrl = phone
-        ? `https://wa.me/${phone}?text=${encodeURIComponent(waMessage)}`
-        : `https://wa.me/?text=${encodeURIComponent(waMessage)}`;
-
-      let sharedViaWebShare = false;
-      if (typeof navigator !== 'undefined' && navigator.share) {
-        try {
-          await navigator.share({
-            title: `Statement: ${custName} - M.C & SONS`,
-            text: `Customer Statement From: ${fromStr}, To: ${toStr} by M.C & SONS FISH COMPANY`,
-            files: [file],
-          });
-          sharedViaWebShare = true;
-        } catch (shareErr: any) {
-          if (shareErr?.name === 'AbortError') return;
-          console.warn('Web Share API failed, using fallback:', shareErr);
-        }
-      }
-
-      if (!sharedViaWebShare) {
-        const url = URL.createObjectURL(pdfBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-          window.open(waUrl, '_blank');
-        }, 400);
-        setShareError('PDF downloaded! Attach it to the WhatsApp chat that just opened.');
-      }
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        console.error('Share PDF failed:', err);
-        setShareError('Could not generate PDF. Please try printing instead.');
-      }
+      if (result === 'downloaded') setShareError('Image downloaded! Attach it to the WhatsApp chat that just opened.');
+      else if (result === 'needs-tap') setImgReady(true);
+    } catch (err) {
+      console.error('Share image failed:', err);
+      setShareError('Could not create the image. Please try again.');
     } finally {
-      setIsSharing(false);
+      setImgLayout(false);
+      setIsSharingImg(false);
     }
   };
 
-
   return (
     <div>
+        {/* ── Green share banner (opened via the Share Image button on the Statement page) ── */}
+        {autoShare && (
+          <div className="print:hidden bg-green-600 text-white px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Share2 className="h-6 w-6 shrink-0" />
+              <p className="font-semibold text-sm leading-tight">Your statement is ready. Tap the button to share it as an image via WhatsApp.</p>
+            </div>
+            <Button
+              onClick={handleShareImage}
+              disabled={isSharingImg}
+              className="w-full sm:w-auto bg-white text-green-700 hover:bg-green-50 font-bold text-sm px-6 shrink-0"
+            >
+              <Share2 className="mr-2 h-4 w-4" /> Share via WhatsApp
+            </Button>
+          </div>
+        )}
+        {imgReady && (
+          <div className="print:hidden bg-green-600 text-white px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="font-semibold text-sm">The image is ready. Tap the button to open the share window.</p>
+            <Button
+              onClick={async () => {
+                try { await sharePendingImage(); } catch (e) { console.error(e); setShareError('Could not open the share window. Please try again.'); }
+                setImgReady(false);
+              }}
+              className="w-full sm:w-auto bg-white text-green-700 hover:bg-green-50 font-bold text-sm px-6 shrink-0"
+            >
+              <ImageIcon className="mr-2 h-4 w-4" /> Share Image Now
+            </Button>
+          </div>
+        )}
         {shareError && (
           <div className="print:hidden bg-amber-50 border-b border-amber-200 px-4 py-2 text-amber-800 text-sm">
             {shareError}
@@ -189,13 +162,13 @@ function PrintPaymentsContent() {
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
-              onClick={handleSharePDF}
-              disabled={isSharing}
+              onClick={handleShareImage}
+              disabled={isSharingImg}
               className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950"
             >
-              {isSharing
+              {isSharingImg
                 ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Preparing...</>
-                : <><Share2 className="mr-2 h-4 w-4" /> Share (PDF)</>}
+                : <><ImageIcon className="mr-2 h-4 w-4" /> Share (Image)</>}
             </Button>
             {/* Print 3': the same report on 3-inch paper, using the Main Billing
                 3-inch receipt settings (64mm, same fonts and sizes, same structure). */}
@@ -332,72 +305,6 @@ function PrintPaymentsContent() {
 
             <footer className="print-footer">Developed by MC & SONS</footer>
           </div>
-        </div>
-
-        {/* ── Hidden A4 div for PDF capture (inline styles — html2canvas compatible) ── */}
-        <div
-          id="pdf-area-payments"
-          style={{
-            position: 'fixed',
-            left: '-9999px',
-            top: 0,
-            width: '210mm',
-            minHeight: '297mm',
-            padding: '15mm',
-            background: '#fff',
-            color: '#000',
-            fontFamily: 'Arial, sans-serif',
-            fontSize: '12px',
-            boxSizing: 'border-box',
-          }}
-        >
-          <div style={{ textAlign: 'center', marginBottom: '8px', borderBottom: '2px solid #333', paddingBottom: '6px' }}>
-            <div style={{ fontSize: '15px', fontWeight: 'bold' }}>M.C &amp; SONS FISH COMPANY</div>
-            <div style={{ fontSize: '10px', color: '#444', margin: '1px 0' }}>No. 1, Fish Market, Palladam Road, Tiruppur - 641604</div>
-            <div style={{ fontSize: '10px', color: '#444', margin: '1px 0' }}>📞 9597833277, 9894089889</div>
-            <div style={{ fontSize: '13px', fontWeight: 'bold', marginTop: '5px' }}>Customer Statement</div>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '6px' }}>
-            <div><strong>Customer:</strong> {customer?.name_ta || customer?.name_en || '-'}</div>
-            <div style={{ textAlign: 'right' }}>
-              {dateRange.from && <div><strong>From:</strong> {format(new Date(dateRange.from), 'dd-MM-yyyy')}</div>}
-              {dateRange.to && <div><strong>To:</strong> {format(new Date(dateRange.to), 'dd-MM-yyyy')}</div>}
-            </div>
-          </div>
-          <div style={{ borderTop: '1.5px solid #444', margin: '6px 0 10px' }} />
-          <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #444', fontSize: '12px', tableLayout: 'fixed' }}>
-            <thead>
-              <tr>
-                <th style={{ border: '1px solid #bbb', padding: '6px 8px', background: '#f4f4f4', fontWeight: 'bold', textAlign: 'left', width: '30%' }}>Date</th>
-                <th style={{ border: '1px solid #bbb', padding: '6px 8px', background: '#f4f4f4', fontWeight: 'bold', textAlign: 'right', width: '35%' }}>Billed (₹)</th>
-                <th style={{ border: '1px solid #bbb', padding: '6px 8px', background: '#f4f4f4', fontWeight: 'bold', textAlign: 'right', width: '35%' }}>Received (₹)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {transactions.map((t, i) => (
-                <tr key={i} style={{ background: i % 2 === 1 ? '#fafafa' : '#fff' }}>
-                  <td style={{ border: '1px solid #bbb', padding: '5px 8px', whiteSpace: 'nowrap' }}>{format(t.date, 'dd-MM-yyyy')}</td>
-                  <td style={{ border: '1px solid #bbb', padding: '5px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>{t.billedAmount ? formatINR(t.billedAmount) : '-'}</td>
-                  <td style={{ border: '1px solid #bbb', padding: '5px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>{t.receivedAmount ? formatINR(t.receivedAmount) : '-'}</td>
-                </tr>
-              ))}
-              <tr style={{ fontWeight: 'bold', background: '#f0f0f0' }}>
-                <td style={{ border: '1px solid #bbb', padding: '5px 8px' }}>Total</td>
-                <td style={{ border: '1px solid #bbb', padding: '5px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>{formatINR(totalBilled)}</td>
-                <td style={{ border: '1px solid #bbb', padding: '5px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>{formatINR(totalReceived)}</td>
-              </tr>
-            </tbody>
-          </table>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginTop: '10px' }}>
-            <tbody>
-              <tr><td style={{ padding: '4px 6px', fontWeight: 600, borderBottom: '1px solid #eee' }}>Prev Balance</td><td style={{ padding: '4px 2px', textAlign: 'center', color: '#555', borderBottom: '1px solid #eee', width: '12px' }}>:</td><td style={{ padding: '4px 6px', textAlign: 'right', whiteSpace: 'nowrap', borderBottom: '1px solid #eee' }}>₹{formatINR(prevBalance)}</td></tr>
-              <tr><td style={{ padding: '4px 6px', fontWeight: 600, borderBottom: '1px solid #eee' }}>Bill Amount (+)</td><td style={{ padding: '4px 2px', textAlign: 'center', color: '#555', borderBottom: '1px solid #eee', width: '12px' }}>:</td><td style={{ padding: '4px 6px', textAlign: 'right', whiteSpace: 'nowrap', borderBottom: '1px solid #eee' }}>₹{formatINR(totalBilled)}</td></tr>
-              <tr><td style={{ padding: '4px 6px', fontWeight: 600, borderBottom: '1px solid #eee' }}>NETT Amount</td><td style={{ padding: '4px 2px', textAlign: 'center', color: '#555', borderBottom: '1px solid #eee', width: '12px' }}>:</td><td style={{ padding: '4px 6px', textAlign: 'right', whiteSpace: 'nowrap', borderBottom: '1px solid #eee' }}>₹{formatINR(nettAmount)}</td></tr>
-              <tr><td style={{ padding: '4px 6px', fontWeight: 600, borderBottom: '1px solid #eee' }}>Received (-)</td><td style={{ padding: '4px 2px', textAlign: 'center', color: '#555', borderBottom: '1px solid #eee', width: '12px' }}>:</td><td style={{ padding: '4px 6px', textAlign: 'right', whiteSpace: 'nowrap', borderBottom: '1px solid #eee' }}>₹{formatINR(totalReceived)}</td></tr>
-              <tr style={{ borderTop: '2px solid #333' }}><td style={{ padding: '6px 6px', fontWeight: 'bold', fontSize: '13px' }}>Final Balance</td><td style={{ padding: '6px 2px', textAlign: 'center', color: '#555' }}>:</td><td style={{ padding: '6px 6px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 'bold', fontSize: '13px' }}>₹{formatINR(finalBalance)}</td></tr>
-            </tbody>
-          </table>
-          <div style={{ marginTop: '12px', fontSize: '9px', fontStyle: 'italic', color: '#1a6db5' }}>Developed by MC &amp; SONS</div>
         </div>
 
         <style jsx global>{`

@@ -12,7 +12,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { BillItem, Customer } from '@/lib/data';
-import { X, Printer, Share2, Loader2 } from 'lucide-react';
+import { X, Printer, Share2, Loader2, Image as ImageIcon } from 'lucide-react';
+import { sharePrintAreaAsImage, sharePendingImage } from '@/lib/share-image';
 import { format } from 'date-fns';
 
 interface BillPrintData {
@@ -35,9 +36,13 @@ function PrintPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [billData, setBillData] = useState<BillPrintData | null>(null);
-  const [isSharing, setIsSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
-  const paper = searchParams.get('paper') || 'thermal';
+  const [isSharingImg, setIsSharingImg] = useState(false);
+  /** Picture finished after the share window was no longer allowed: show 'Share Image Now'. */
+  const [imgReady, setImgReady] = useState(false);
+  /** Share (Image) briefly shows the normal 4-inch print layout to copy it (e.g. from the A4/share view). */
+  const [imgLayout, setImgLayout] = useState(false);
+  const paper = imgLayout ? 'thermal' : (searchParams.get('paper') || 'thermal');
   /** 4-inch "Print Receipt" ('thermal') uses the same receipt format as the 3-inch print. */
   const isFourInch = paper === 'thermal';
   const layout = isFourInch ? 'thermal3' : paper;
@@ -68,107 +73,47 @@ function PrintPageContent() {
   }, [searchParams, router]);
 
   // ─────────────────────────────────────────────────────────────
-  //  Share PDF handler
-  //  Captures the hidden #pdf-area div (inline-styled A4 layout)
-  //  which is always rendered with the correct A4 look on screen.
-  //  navigator.share() on mobile, wa.me download fallback on desktop.
+  //  Share Image handler — the bill in the normal print (receipt)
+  //  format (#print-area), shared as a PNG picture through the same
+  //  share dialog as Share (PDF) (Windows share / phone share sheet).
   // ─────────────────────────────────────────────────────────────
-  const handleSharePDF = useCallback(async () => {
-    const captureEl = document.getElementById('pdf-area');
-    if (!captureEl || !billData) return;
-
-    setIsSharing(true);
+  const handleShareImage = useCallback(async () => {
+    if (!billData) return;
+    setIsSharingImg(true);
     setShareError(null);
 
+    // Always the normal (4-inch) print format: if this page shows another
+    // layout (A4 / share view), switch to it for a moment and copy it.
+    const switchLayout = paper !== 'thermal';
     try {
-      const [html2canvasModule, jsPDFModule] = await Promise.all([
-        import('html2canvas'),
-        import('jspdf'),
-      ]);
-      const html2canvas = html2canvasModule.default;
-      const { jsPDF } = jsPDFModule;
-
-      const canvas = await html2canvas(captureEl, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-        windowWidth: captureEl.scrollWidth,
-        windowHeight: captureEl.scrollHeight,
-      });
-
-      const imgData = canvas.toDataURL('image/jpeg', 0.95);
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const imgHeight = pageWidth * (canvas.height / canvas.width);
-
-      pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, Math.min(imgHeight, pageHeight));
-
-      const pdfBlob = pdf.output('blob');
+      if (switchLayout) {
+        setImgLayout(true);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+      const printArea = document.getElementById('print-area');
+      if (!printArea) return;
       const billDateFormatted = billData.date
         ? format(new Date(billData.date), 'dd-MM-yyyy')
         : 'receipt';
-      const fileName = `MC_Bill_${billDateFormatted}.pdf`;
-      const file = new File([pdfBlob], fileName, { type: 'application/pdf' });
-      const phone = (billData.customer?.phone || '').replace(/\D/g, '');
-      const waMessage =
-        `*M.C & SONS FISH COMPANY*\n*Bill PDF*\n\nBill Date: ${billDateFormatted}\nCustomer: ${billData.customer?.name_en || ''}\n\nPlease find the attached PDF bill.\n\nThank you!`;
-      const waUrl = phone
-        ? `https://wa.me/${phone}?text=${encodeURIComponent(waMessage)}`
-        : `https://wa.me/?text=${encodeURIComponent(waMessage)}`;
-
-      // ── Mobile: try Web Share API (opens native share sheet → WhatsApp) ──
-      // We attempt this first; if it fails for any non-user-cancel reason,
-      // we fall through to the download + wa.me fallback.
-      let sharedViaWebShare = false;
-      if (typeof navigator !== 'undefined' && navigator.share) {
-        try {
-          // Skip canShare() gate — it returns false on many Android browsers
-          // even when sharing IS supported. Try directly and catch failures.
-          await navigator.share({
-            title: `Bill Date: ${billDateFormatted} - M.C & SONS`,
-            text: `Bill Date: ${billDateFormatted} from M.C & SONS FISH COMPANY`,
-            files: [file],
-          });
-          sharedViaWebShare = true;
-        } catch (shareErr: any) {
-          if (shareErr?.name === 'AbortError') {
-            // User dismissed the share sheet — do nothing
-            return;
-          }
-          // Any other error (e.g. file type not supported, permission denied):
-          // fall through to the download + wa.me fallback below
-          console.warn('Web Share API failed, using fallback:', shareErr);
-        }
-      }
-
-      // ── Desktop / Web Share fallback: download PDF + open WhatsApp ──
-      if (!sharedViaWebShare) {
-        const url = URL.createObjectURL(pdfBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        // Must be in the DOM for reliable download on mobile browsers
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        // Small delay so the download initiates before WhatsApp opens
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-          window.open(waUrl, '_blank');
-        }, 400);
-        setShareError('PDF downloaded! Attach it to the WhatsApp chat that just opened.');
-      }
+      const result = await sharePrintAreaAsImage({
+        printArea,
+        rootClass: 'print-root thermal3 four-inch',
+        fileName: `MC_Bill_${billDateFormatted}.png`,
+        phone: billData.customer?.phone,
+        title: `Bill Date: ${billDateFormatted} - M.C & SONS`,
+        text: `Bill Date: ${billDateFormatted} from M.C & SONS FISH COMPANY`,
+        afterCopy: () => setImgLayout(false), // copy taken; back to the page's own layout
+      });
+      if (result === 'downloaded') setShareError('Image downloaded! Attach it to the WhatsApp chat that just opened.');
+      else if (result === 'needs-tap') setImgReady(true);
     } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        console.error('Share PDF failed:', err);
-        setShareError('Could not generate PDF. Please try printing to PDF instead.');
-      }
+      console.error('Share image failed:', err);
+      setShareError('Could not create the image. Please try again.');
     } finally {
-      setIsSharing(false);
+      setImgLayout(false);
+      setIsSharingImg(false);
     }
-  }, [billData]);
+  }, [billData, paper]);
 
   if (!billData) {
     return (
@@ -222,135 +167,10 @@ function PrintPageContent() {
   if (totalBox > 0) qtyStrings.push(layout === 'thermal3' ? `${Math.round(totalBox)}BOX` : `${Math.round(totalBox)} BOX `);
   const totalQtyString = layout === 'thermal3' ? qtyStrings.join(',') : qtyStrings.join(',').trim();
 
-  // ─────────────────────────────────────────────────────────────
-  //  Hidden A4 bill rendered with INLINE STYLES so html2canvas
-  //  can capture it correctly (media-query print styles are
-  //  invisible to html2canvas).
-  //  This div is off-screen (left: -9999px) and never printed.
-  // ─────────────────────────────────────────────────────────────
-  const S = {
-    cell: (extra?: React.CSSProperties): React.CSSProperties => ({
-      border: '1px solid #ccc',
-      padding: '5px 6px',
-      fontSize: '12px',
-      ...extra,
-    }),
-    hCell: (extra?: React.CSSProperties): React.CSSProperties => ({
-      border: '1px solid #ccc',
-      padding: '5px 6px',
-      background: '#f0f0f0',
-      fontWeight: 'bold' as const,
-      fontSize: '12px',
-      ...extra,
-    }),
-  };
-
-  const hiddenA4 = (
-    <div
-      id="pdf-area"
-      style={{
-        position: 'fixed',
-        left: '-9999px',
-        top: 0,
-        width: '480px',
-        background: '#fff',
-        color: '#000',
-        fontFamily: 'Arial, sans-serif',
-        fontSize: '12px',
-        boxSizing: 'border-box',
-        padding: '16px',
-      }}
-    >
-      {/* Header */}
-      <div style={{ textAlign: 'center', marginBottom: '8px', borderBottom: '2px solid #333', paddingBottom: '6px' }}>
-        <div style={{ fontSize: '15px', fontWeight: 'bold', margin: '0 0 2px 0', letterSpacing: '0.3px' }}>M.C &amp; SONS FISH COMPANY</div>
-        <div style={{ fontSize: '10px', color: '#444', margin: '1px 0' }}>No. 1, Fish Market, Palladam Road, Tiruppur - 641604</div>
-        <div style={{ fontSize: '10px', color: '#444', margin: '1px 0' }}>📞 9597833277, 9894089889</div>
-      </div>
-
-      {/* Customer Info */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', margin: '6px 0', fontSize: '11px' }}>
-        <div>
-          <div style={{ fontWeight: 600 }}>ID: {customer?.id === 'WALK-IN' ? '-' : customer?.id}</div>
-          <div style={{ fontWeight: 700, fontSize: '12px', marginTop: '2px' }}>
-            {customer?.id === 'WALK-IN'
-              ? customer?.name_en && customer.name_en !== '--' ? customer.name_en : '--'
-              : customer?.name_ta && customer.name_ta !== '--' ? customer.name_ta : (customer?.name_en || '-')}
-          </div>
-        </div>
-        <div style={{ textAlign: 'right' }}>
-          <div><span style={{ fontWeight: 600 }}>Bill No:</span> {billNo}</div>
-          <div><span style={{ fontWeight: 600 }}>Date:</span> {format(new Date(date), 'dd-MM-yyyy')}</div>
-        </div>
-      </div>
-
-      {/* Divider */}
-      <div style={{ borderTop: '1.5px solid #444', margin: '5px 0 8px' }} />
-
-      {/* Items Table */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: '12px' }}>
-        <thead>
-          <tr style={{ background: '#f0f0f0' }}>
-            <th style={{ width: '34%', padding: '5px 4px', textAlign: 'left', border: '1px solid #ccc', fontWeight: 'bold' }}>Product</th>
-            <th style={{ width: '18%', padding: '5px 4px', textAlign: 'right', border: '1px solid #ccc', fontWeight: 'bold' }}>Qty</th>
-            <th style={{ width: '20%', padding: '5px 4px', textAlign: 'right', border: '1px solid #ccc', fontWeight: 'bold' }}>Rate</th>
-            <th style={{ width: '28%', padding: '5px 4px', textAlign: 'right', border: '1px solid #ccc', fontWeight: 'bold' }}>Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item, idx) => (
-            <tr key={item.id} style={{ background: idx % 2 === 1 ? '#fafafa' : '#fff' }}>
-              <td style={{ padding: '4px', border: '1px solid #ddd', fontSize: '11px', wordBreak: 'break-word' }}>{item.product}</td>
-              <td style={{ padding: '4px', border: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 600 }}>{item.qty}{item.uom}</td>
-              <td style={{ padding: '4px', border: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' }}>{item.rate.toFixed(2)}</td>
-              <td style={{ padding: '4px', border: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 600 }}>{formatINR(item.amount)}</td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr style={{ background: '#f0f0f0', fontWeight: 'bold' }}>
-            <td colSpan={2} style={{ padding: '5px 4px', border: '1px solid #ccc', borderTop: '1.5px solid #444', fontSize: '11px' }}>
-              ITEMS: {items.length} &nbsp;|&nbsp; {totalQtyString ? `QTY: ${totalQtyString}` : ''}
-            </td>
-            <td colSpan={2} style={{ padding: '5px 4px', border: '1px solid #ccc', borderTop: '1.5px solid #444', textAlign: 'right', fontSize: '11px' }}>
-              &nbsp;
-            </td>
-          </tr>
-        </tfoot>
-      </table>
-
-      {/* Summary */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginTop: '10px' }}>
-        <tbody>
-          {[
-            { label: 'Items Total', value: formatINR(itemsTotal) },
-            ...(displayDeliveryCharge > 0 ? [{ label: 'Delivery Charge', value: formatINR(displayDeliveryCharge) }] : []),
-            { label: 'Bill Total', value: formatINR(itemsTotal + displayDeliveryCharge) },
-            { label: 'Old Balance', value: formatINR(previousBalance) },
-            { label: 'Net Total', value: formatINR(itemsTotal + displayDeliveryCharge + previousBalance) },
-            { label: 'Received Amount', value: formatINR(paidAmount) },
-          ].map(({ label, value }) => (
-            <tr key={label}>
-              <td style={{ padding: '4px 6px', fontWeight: 600, borderBottom: '1px solid #eee' }}>{label}</td>
-              <td style={{ padding: '4px 2px', textAlign: 'center', color: '#555', borderBottom: '1px solid #eee', width: '12px' }}>:</td>
-              <td style={{ padding: '4px 6px', textAlign: 'right', whiteSpace: 'nowrap', borderBottom: '1px solid #eee' }}>₹{value}</td>
-            </tr>
-          ))}
-          <tr style={{ borderTop: '2px solid #333' }}>
-            <td style={{ padding: '6px 6px', fontWeight: 'bold', fontSize: '13px' }}>Final Balance</td>
-            <td style={{ padding: '6px 2px', textAlign: 'center', color: '#555' }}>:</td>
-            <td style={{ padding: '6px 6px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 'bold', fontSize: '13px' }}>₹{formatINR(finalBalance)}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div style={{ marginTop: '12px', fontSize: '9px', fontStyle: 'italic', color: '#1a6db5' }}>Developed by MC &amp; SONS</div>
-    </div>
-  );
 
   return (
     <div>
-      {/* ── Green share banner (shown when opened via Share PDF button) ── */}
+      {/* ── Green share banner (shown when opened via the Share button in Main Billing) ── */}
       {autoShare && (
         <div className="print:hidden bg-green-600 text-white px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -358,18 +178,32 @@ function PrintPageContent() {
             <div>
               <p className="font-semibold text-sm leading-tight">Your bill is ready to share!</p>
               <p className="text-xs text-green-100 leading-tight mt-0.5">
-                Tap the button to send this bill as a PDF via WhatsApp.
+                Tap the button to send this bill as an image via WhatsApp.
               </p>
             </div>
           </div>
           <Button
-            onClick={handleSharePDF}
-            disabled={isSharing}
+            onClick={handleShareImage}
+            disabled={isSharingImg}
             className="w-full sm:w-auto bg-white text-green-700 hover:bg-green-50 font-bold text-sm px-6 shrink-0"
           >
-            {isSharing
-              ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Generating PDF...</>
+            {isSharingImg
+              ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Preparing image...</>
               : <><Share2 className="mr-2 h-4 w-4" /> Share via WhatsApp</>}
+          </Button>
+        </div>
+      )}
+      {imgReady && (
+        <div className="print:hidden bg-green-600 text-white px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <p className="font-semibold text-sm">The image is ready. Tap the button to open the share window.</p>
+          <Button
+            onClick={async () => {
+              try { await sharePendingImage(); } catch (e) { console.error(e); setShareError('Could not open the share window. Please try again.'); }
+              setImgReady(false);
+            }}
+            className="w-full sm:w-auto bg-white text-green-700 hover:bg-green-50 font-bold text-sm px-6 shrink-0"
+          >
+            <ImageIcon className="mr-2 h-4 w-4" /> Share Image Now
           </Button>
         </div>
       )}
@@ -388,13 +222,13 @@ function PrintPageContent() {
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
-            onClick={handleSharePDF}
-            disabled={isSharing}
+            onClick={handleShareImage}
+            disabled={isSharingImg}
             className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950"
           >
-            {isSharing
+            {isSharingImg
               ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Preparing...</>
-              : <><Share2 className="mr-2 h-4 w-4" /> Share (PDF)</>}
+              : <><ImageIcon className="mr-2 h-4 w-4" /> Share (Image)</>}
           </Button>
           <Button onClick={() => window.print()}>
             <Printer className="mr-2 h-4 w-4" />
@@ -708,9 +542,6 @@ function PrintPageContent() {
           Print
         </Button>
       </div>
-
-      {/* ── Hidden A4 div for PDF capture (inline styles — html2canvas compatible) ── */}
-      {hiddenA4}
 
       <style jsx global>{`
         /* ===============================
@@ -1113,6 +944,10 @@ function PrintPageContent() {
           .print-root.thermal3 .print-table tr { border: 0 !important; }
           .print-root.thermal3 .print-table > div,
           .print-root.thermal3 .print-table { overflow: visible !important; }
+          /* The table's own wrapper (overflow:auto) must not scroll either: on
+             Windows a 1px overflow from Tamil font heights showed scrollbars
+             on screen and in the shared image, cutting off the Amount column. */
+          .print-root.thermal3 div:has(> .print-table) { overflow: visible !important; }
           .print-root.thermal3 .header-row-divider td { padding: 0 !important; }
           .print-root.thermal3 .print-table tbody td {
             font-weight: 700 !important;
