@@ -121,8 +121,10 @@ export default function ReceivedPage() {
     const closingBalance = balanceOnDate - enteredTotal;
     const isToday = isSameDay(recordDay, new Date());
 
-    // Automatic description: "Bill amount received up to <balance date>".
-    const autoNotes = `Bill amount received up to ${format(recordDay, 'dd-MM-yyyy')}`;
+    // Automatic description: "Bill amount received up to <balance date>". Left empty
+    // (for the user to type) while both Balance Up To and Paid Date are today.
+    const bothDatesToday = isToday && isSameDay(paidDate || new Date(), new Date());
+    const autoNotes = bothDatesToday ? '' : `Bill amount received up to ${format(recordDay, 'dd-MM-yyyy')}`;
     useEffect(() => {
         if (!notesEdited) setNotes(recordSelectedCustomerId ? autoNotes : '');
     }, [autoNotes, notesEdited, recordSelectedCustomerId]);
