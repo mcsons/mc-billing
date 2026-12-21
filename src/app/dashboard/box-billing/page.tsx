@@ -95,6 +95,9 @@ export default function BoxBillingPage() {
 
   const [isSaving, setIsSaving] = useState(false);
   const [localEntries, setLocalEntries] = useState<any[]>([]);
+  /** Saved entries the user deleted in this screen. Only these are removed on save, so
+   *  entries added meanwhile by someone else (e.g. Empty Box Entry) are never lost. */
+  const removedEntryIdsRef = useRef<Set<string>>(new Set());
   const lastInitializedBillId = useRef<string | null>(null);
 
   const hasUnsavedChanges = useMemo(() => {
@@ -155,6 +158,7 @@ export default function BoxBillingPage() {
       if (scopedActiveBillIdRef.current !== activeBillId) return;
       if (boxBills.length > 0) {
         setLocalEntries(scopedActiveEntries);
+        removedEntryIdsRef.current.clear();
         lastInitializedBillId.current = activeBillId;
       }
     } else if (!activeBillId && lastInitializedBillId.current !== null) {
@@ -554,6 +558,7 @@ export default function BoxBillingPage() {
     setVehicleNo('');
     setActiveBillId(null);
     setLocalEntries([]);
+    removedEntryIdsRef.current.clear();
     lastInitializedBillId.current = null;
     setTimeout(() => customerSelectRef.current?.focus(), 100);
   };
@@ -664,10 +669,11 @@ export default function BoxBillingPage() {
       
       for (const fe of firestoreEntries) {
         if (fe.isManualEmpty) continue;
-         if (!localEntries.find(le => le.id === fe.id)) {
+         if (removedEntryIdsRef.current.has(fe.id)) {
             await deleteBoxBillEntry(fe.id);
          }
       }
+      removedEntryIdsRef.current.clear();
       
       for (const le of localEntries) {
         if (le.isManualEmpty) continue;
@@ -688,12 +694,16 @@ export default function BoxBillingPage() {
       }
 
       // Manual Empty Box → persist as a visible entry so it appears in Today's Box Entries.
-      // Always delete the old manual entry then recreate, so editing the bill stays in sync.
+      // The existing entry is kept as it is (same user and time) unless the value changed;
+      // then only its value is updated. Share/Print saves therefore never re-stamp it.
       const existingManualEntry = firestoreEntries.find(e => e.isManualEmpty);
       if (existingManualEntry) {
-        await deleteBoxBillEntry(existingManualEntry.id);
-      }
-      if (manualEmpty > 0) {
+        if (manualEmpty <= 0) {
+          await deleteBoxBillEntry(existingManualEntry.id);
+        } else if ((existingManualEntry.emptyBoxesAdded || 0) !== manualEmpty) {
+          await updateBoxBillEntry(existingManualEntry.id, 0, manualEmpty);
+        }
+      } else if (manualEmpty > 0) {
         await addBoxBillEntry({
           boxBillId: savedBill.id,
           customerId: selectedCustomerId,
@@ -862,6 +872,7 @@ export default function BoxBillingPage() {
       description: 'Are you sure you want to delete this box entry?',
       onConfirm: async () => {
         if (!isHistorical) {
+          if (!String(entryId).startsWith('temp-')) removedEntryIdsRef.current.add(entryId);
           setLocalEntries(prev => {
             const entry = prev.find(e => e.id === entryId);
             if (entry?.isManualEmpty) setManualEmptyBox('');

@@ -402,17 +402,17 @@ export default function ReceivedPage() {
 
     // ── Render ────────────────────────────────────────────────────────────────
     return (
-        <div className="flex flex-col gap-6 md:gap-8 w-full max-w-full overflow-x-hidden">
+        <div className="flex flex-col gap-6 md:gap-8 w-full max-w-full overflow-x-hidden lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start lg:gap-5">
 
-            {/* ── Record Payment ── */}
-            <Card>
-                <CardHeader className="flex flex-col sm:flex-row items-start justify-between gap-4">
+            {/* ── Record Payment (left 30% on desktop) ── */}
+            <Card className="lg:sticky lg:top-4">
+                <CardHeader className="flex flex-col sm:flex-row lg:flex-col items-start justify-between gap-4">
                     <div className="space-y-1.5">
                         <CardTitle className="font-headline text-xl md:text-2xl">Receipt Form</CardTitle>
                         <CardDescription>Balance Up To: the balance is worked out up to this date. Paid Date: the date the payment is recorded on.</CardDescription>
                     </div>
-                    <div className="flex w-full sm:w-auto gap-3">
-                    <div className="grid gap-2 flex-1 sm:w-[180px]">
+                    <div className="flex w-full sm:w-auto lg:w-full gap-3">
+                    <div className="grid gap-2 flex-1 sm:w-[180px] lg:w-auto lg:min-w-0">
                         <Label>Balance Up To</Label>
                         <Popover open={recordDateOpen} onOpenChange={setRecordDateOpen} modal={true}>
                             <PopoverTrigger asChild>
@@ -430,7 +430,7 @@ export default function ReceivedPage() {
                             </PopoverContent>
                         </Popover>
                     </div>
-                    <div className="grid gap-2 flex-1 sm:w-[180px]">
+                    <div className="grid gap-2 flex-1 sm:w-[180px] lg:w-auto lg:min-w-0">
                         <Label>Paid Date</Label>
                         <Popover open={paidDateOpen} onOpenChange={setPaidDateOpen} modal={true}>
                             <PopoverTrigger asChild>
@@ -452,7 +452,7 @@ export default function ReceivedPage() {
                 </CardHeader>
                 <CardContent className="p-4 md:p-6">
                   {/* C# Receipt Form layout: entry fields on the left, Description on the right. */}
-                  <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_17rem] md:gap-6">
+                  <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_17rem] md:gap-6 lg:grid-cols-1 lg:gap-4">
                    <div className="space-y-5 min-w-0">
                     <div className="grid gap-2">
                         <Label>Customer</Label>
@@ -470,12 +470,12 @@ export default function ReceivedPage() {
                     </div>
                     {/* Payments: amount + mode per row; + adds another payment (e.g. part Cash, part UPI). */}
                     <div className="grid gap-2">
-                        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
+                        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] lg:grid-cols-[minmax(0,1fr)_minmax(0,7.5rem)_2.75rem] gap-2">
                             <Label htmlFor="amount">Cash Received (₹)</Label>
                             <Label htmlFor="payment-mode">Mode of Payment</Label>
                             <span />
                         </div>
-                        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
+                        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] lg:grid-cols-[minmax(0,1fr)_minmax(0,7.5rem)_2.75rem] gap-2">
                             <Input id="amount" type="number" placeholder="0.00" value={amount} onChange={e => setAmount(e.target.value)} disabled={!recordSelectedCustomerId || isManager} className="w-full h-11 text-base" />
                             <Select value={paymentMode} onValueChange={(v: any) => setPaymentMode(v)} disabled={!recordSelectedCustomerId || isManager}>
                                 <SelectTrigger id="payment-mode" className="h-11 text-base"><SelectValue placeholder="Select Mode" /></SelectTrigger>
@@ -493,7 +493,7 @@ export default function ReceivedPage() {
                             </Button>
                         </div>
                         {extraPays.map((e, idx) => (
-                            <div key={e.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
+                            <div key={e.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] lg:grid-cols-[minmax(0,1fr)_minmax(0,7.5rem)_2.75rem] gap-2">
                                 <Input type="number" placeholder="0.00" value={e.amount} aria-label={`Payment ${idx + 2} amount`} autoFocus
                                     onChange={ev => setExtraPays(prev => prev.map(x => x.key === e.key ? { ...x, amount: ev.target.value } : x))}
                                     disabled={isManager} className="w-full h-11 text-base" />
@@ -525,12 +525,12 @@ export default function ReceivedPage() {
                    </div>
                    <div className="grid gap-2 content-start">
                         <Label htmlFor="notes">Description</Label>
-                        <Textarea id="notes" placeholder="e.g., Cash payment" value={notes} onChange={e => { setNotes(e.target.value); setNotesEdited(true); }} disabled={!recordSelectedCustomerId || isManager} className="w-full text-base min-h-[90px] resize-none" />
+                        <Textarea id="notes" placeholder="e.g., Cash payment" value={notes} onChange={e => { setNotes(e.target.value); setNotesEdited(true); }} disabled={!recordSelectedCustomerId || isManager} rows={1} className="w-full text-base min-h-[2.75rem] max-h-40 resize-none [field-sizing:content]" />
                    </div>
                   </div>
                 </CardContent>
                 <CardFooter className="p-4 md:p-6 pt-0">
-                    <div className="flex w-full flex-wrap sm:flex-nowrap gap-3">
+                    <div className="flex w-full flex-wrap sm:flex-nowrap gap-3 lg:grid lg:grid-cols-2 lg:[&>button]:w-full lg:[&>button]:min-w-0 lg:[&>button]:px-2 lg:[&>button]:text-sm">
                         <Button size="lg" variant="outline" onClick={resetRecordForm} disabled={isSaving} className="h-12 text-base sm:w-28">
                             <X className="mr-2 h-4 w-4" /> Clear
                         </Button>
@@ -547,7 +547,7 @@ export default function ReceivedPage() {
                 </CardFooter>
             </Card>
 
-            <Separator />
+            <Separator className="lg:hidden" />
 
             {/* ── Payment History ── */}
             <Card>
@@ -634,7 +634,7 @@ export default function ReceivedPage() {
 
                     {/* Desktop Table */}
                     <div className="payments-history-desktop overflow-x-auto rounded-md border">
-                        <Table className="w-full min-w-[700px] text-sm">
+                        <Table className="w-full min-w-[700px] lg:min-w-0 text-sm">
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>Date</TableHead>
