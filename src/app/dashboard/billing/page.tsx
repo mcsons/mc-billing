@@ -395,6 +395,14 @@ export default function BillingPage() {
   const billItemsContainerRef = useRef<HTMLDivElement>(null);
   const desktopBillTableRef = useRef<HTMLDivElement>(null);
   const historyTableBodyRef = useRef<HTMLTableSectionElement>(null);
+  /** Keyboard in Bill History: focus a bill row (Enter opens it, Up/Down move). */
+  const focusHistoryRow = (index: number) => {
+    const rows = historyTableBodyRef.current?.querySelectorAll<HTMLTableRowElement>('tr[data-hist-row]');
+    const row = rows?.[Math.max(0, Math.min(index, rows.length - 1))];
+    if (row) { row.focus(); row.scrollIntoView({ block: 'nearest' }); }
+  };
+  /** Set when a customer is picked in the history filter: focus the newest bill once the list updates. */
+  const focusFirstHistoryRowRef = useRef(false);
   /** Bill History opened full-screen (Expand) instead of the compact right-column list. */
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const historyCompact = !historyExpanded;
@@ -1830,6 +1838,14 @@ export default function BillingPage() {
     });
   }, [filteredHistoryBills, openingBalances, liveBillSummaries, payments]);
 
+  // After a customer is picked in the history filter, focus their newest bill.
+  useEffect(() => {
+    if (!focusFirstHistoryRowRef.current) return;
+    focusFirstHistoryRowRef.current = false;
+    requestAnimationFrame(() => focusHistoryRow(0));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enrichedHistoryBills]);
+
   /** Focus the visible one of the inputs tagged data-tab=name (mobile and desktop each have one). */
   const focusVisible = (name: string) => {
     const el = Array.from(document.querySelectorAll<HTMLElement>(`[data-tab="${name}"]`)).find(x => x.offsetParent !== null);
@@ -2462,6 +2478,10 @@ export default function BillingPage() {
                   className="pl-9 h-11 md:h-10 lg:h-10 lg:text-base"
                   value={historySearchText}
                   onChange={(e) => setHistorySearchText(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Enter / Down from the search box: go to the top (most recent) bill.
+                    if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); focusHistoryRow(0); }
+                  }}
                 />
               </div>
             </div>
@@ -2471,7 +2491,17 @@ export default function BillingPage() {
                 instanceId="history-customer-select"
                 options={customerOptions}
                 value={customerOptions.find(o => o.value === historySelectedCustomer) || null}
-                onChange={(option) => setHistorySelectedCustomer(option ? option.value : '')}
+                onChange={(option) => {
+                  setHistorySelectedCustomer(option ? option.value : '');
+                  // Picked a customer: put the focus on their most recent bill (Enter opens it).
+                  if (option) {
+                    focusFirstHistoryRowRef.current = true;
+                    // Same customer picked again (list unchanged): focus it anyway.
+                    setTimeout(() => {
+                      if (focusFirstHistoryRowRef.current) { focusFirstHistoryRowRef.current = false; focusHistoryRow(0); }
+                    }, 150);
+                  }
+                }}
                 isClearable
                 placeholder="Filter by customer..."
                 styles={reactSelectStyles}
@@ -2542,10 +2572,19 @@ export default function BillingPage() {
                     return (
                       <TableRow 
                         key={bill.billNo} 
-                        className="cursor-pointer hover:bg-muted/50 border-b border-border" 
+                        data-hist-row
+                        className="cursor-pointer hover:bg-muted/50 border-b border-border outline-none focus:bg-primary/15 focus:shadow-[inset_3px_0_0_hsl(var(--primary))]" 
                         onDoubleClick={openBill} 
                         tabIndex={0} 
-                        onKeyDown={(e) => e.key === 'Enter' && openBill()}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') { e.preventDefault(); openBill(); return; }
+                          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                            // Up/Down move between bills.
+                            e.preventDefault();
+                            const sib = (e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling) as HTMLElement | null;
+                            if (sib?.hasAttribute('data-hist-row')) { sib.focus(); sib.scrollIntoView({ block: 'nearest' }); }
+                          }
+                        }}
                       >
                         {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN' || currentUser?.role === 'MANAGER') && (
                           <TableCell className={cn('w-[40px] text-center px-[10px] py-[12px]', cell('lg:py-1.5 lg:px-1', ''))}>

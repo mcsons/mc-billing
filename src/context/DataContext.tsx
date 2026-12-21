@@ -31,7 +31,7 @@ import {
 } from '@/lib/data';
 import { isWithinInterval, startOfDay, endOfDay, startOfYesterday, endOfYesterday, format, isSameDay, parseISO, differenceInCalendarDays } from 'date-fns';
 import { useAuth, useCollection, useFirestore, useMemoFirebase, useUser } from '@/firebase';
-import { collection, doc, serverTimestamp, writeBatch, getDoc, getDocs, query, where, Timestamp, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, serverTimestamp, writeBatch, getDoc, getDocs, query, where, Timestamp, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, deleteField } from 'firebase/firestore';
 import { signOut, createUserWithEmailAndPassword } from 'firebase/auth';
 import { FirestorePermissionError, errorEmitter } from '@/firebase';
 
@@ -155,7 +155,7 @@ interface DataContextType {
    *  falls back to the default product price. Historical bills are never touched. */
   clearCustomerProductPrice: (customerId: string, productId: string, uoms?: string[]) => Promise<number>;
   addPayment: (payment: Omit<Payment, 'id' | 'date'> & { date?: Date }) => void;
-  updatePayment: (paymentId: string, data: { amount: number; notes?: string; paymentMode?: string; date?: Date }) => Promise<void>;
+  updatePayment: (paymentId: string, data: { amount: number; notes?: string; paymentMode?: string; date?: Date; prevBalance?: number; closingBalance?: number }) => Promise<void>;
   softDeletePayment: (paymentId: string) => Promise<void>;
   updateBillPayment: (billNo: string, amountToAdd: number, notes?: string) => Promise<void>;
   addPartyPayment: (payment: Omit<PartyPayment, 'id' | 'date'> & { date?: Date }) => void;
@@ -1435,20 +1435,27 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         notes: payment.notes || '',
         paymentMode: payment.paymentMode || 'Cash',
         date: paymentDate,
-        createdAt: serverTimestamp()
+        createdAt: serverTimestamp(),
+        // Balance before / after, as on the payment's date (Payments page only).
+        ...(typeof payment.prevBalance === 'number' ? { prevBalance: Number(payment.prevBalance.toFixed(2)) } : {}),
+        ...(typeof payment.closingBalance === 'number' ? { closingBalance: Number(payment.closingBalance.toFixed(2)) } : {}),
       };
       addDoc(paymentsCol, normalizedPayment).catch(e => {
         errorEmitter.emit('permission-error', new FirestorePermissionError({ operation: 'create', path: paymentsCol.path, requestResourceData: normalizedPayment }));
       });
   }
 
-  const updatePayment = async (paymentId: string, data: { amount: number; notes?: string; paymentMode?: string; date?: Date }) => {
+  const updatePayment = async (paymentId: string, data: { amount: number; notes?: string; paymentMode?: string; date?: Date; prevBalance?: number; closingBalance?: number }) => {
     if (!firestore) return;
     const paymentRef = doc(firestore, 'payments', paymentId);
     try {
       const updatePayload: any = { amount: data.amount, notes: data.notes || '', updatedAt: serverTimestamp() };
       if (data.paymentMode) updatePayload.paymentMode = data.paymentMode;
       if (data.date) updatePayload.date = Timestamp.fromDate(data.date);
+      // Saved balances (Payments page). An edit made elsewhere without them clears
+      // the old ones, so the Payments history works them out again from the ledger.
+      updatePayload.prevBalance = typeof data.prevBalance === 'number' ? Number(data.prevBalance.toFixed(2)) : deleteField();
+      updatePayload.closingBalance = typeof data.closingBalance === 'number' ? Number(data.closingBalance.toFixed(2)) : deleteField();
       await updateDoc(paymentRef, updatePayload);
     } catch (e) {
       errorEmitter.emit('permission-error', new FirestorePermissionError({ operation: 'update', path: paymentRef.path, requestResourceData: data }));

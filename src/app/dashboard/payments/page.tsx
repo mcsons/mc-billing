@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
     Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle,
 } from '@/components/ui/card';
@@ -46,6 +46,12 @@ export default function ReceivedPage() {
     const [paymentMode, setPaymentMode] = useState<string>('Cash');
     const [recordDate, setRecordDate] = useState<Date | undefined>(new Date());
     const [recordDateOpen, setRecordDateOpen] = useState(false);
+    /** Paid Date: the date the payment is recorded on (default today). recordDate above
+     *  is only the "balance up to" date used to work out the balance. */
+    const [paidDate, setPaidDate] = useState<Date | undefined>(new Date());
+    const [paidDateOpen, setPaidDateOpen] = useState(false);
+    /** Description is filled in automatically until the user types their own. */
+    const [notesEdited, setNotesEdited] = useState(false);
     // Extra payments (+ button): each has its own amount and mode, recorded as its own payment.
     const [extraPays, setExtraPays] = useState<{ key: number; amount: string; mode: string }[]>([]);
     const extraPayKey = useRef(0);
@@ -91,9 +97,35 @@ export default function ReceivedPage() {
 
     // ── Handlers ─────────────────────────────────────────────────────────────
     const recordSelectedCustomer = customers.find(c => c.id === recordSelectedCustomerId);
-    const currentBalance = recordSelectedCustomerId ? customerBalances[recordSelectedCustomerId] || 0 : 0;
     const enteredTotal = (parseFloat(amount) || 0) + extraPays.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
-    const newBalance = currentBalance - enteredTotal;
+
+    /**
+     * Customer balance at the END of the given day (as in the C# Receipt Form:
+     * pick an old date and the balance is the one on that date). Uses the ledger
+     * already in memory, no extra reads. excludePaymentId leaves one payment out
+     * (used when editing that payment).
+     */
+    const balanceAsOn = (customerId: string, day: Date, excludePaymentId?: string): number => {
+        try {
+            const { transactions, openingBalance } = getCustomerLedger(customerId, { from: day, to: day });
+            let bal = transactions.length ? transactions[transactions.length - 1].balance : openingBalance;
+            const own = excludePaymentId ? transactions.find((t) => t.paymentId === excludePaymentId) : undefined;
+            if (own) bal += own.receivedAmount || 0;
+            return Number(bal.toFixed(2));
+        } catch {
+            return customerBalances[customerId] || 0;
+        }
+    };
+    const recordDay = recordDate || new Date();
+    const balanceOnDate = recordSelectedCustomerId ? balanceAsOn(recordSelectedCustomerId, recordDay) : 0;
+    const closingBalance = balanceOnDate - enteredTotal;
+    const isToday = isSameDay(recordDay, new Date());
+
+    // Automatic description: "Bill amount received up to <balance date>".
+    const autoNotes = `Bill amount received up to ${format(recordDay, 'dd-MM-yyyy')}`;
+    useEffect(() => {
+        if (!notesEdited) setNotes(recordSelectedCustomerId ? autoNotes : '');
+    }, [autoNotes, notesEdited, recordSelectedCustomerId]);
 
     /** All payments in the form (first row + rows added with +). Blank extra rows are skipped; null = invalid. */
     const collectPayments = (): { amount: number; mode: string }[] | null => {
@@ -109,7 +141,7 @@ export default function ReceivedPage() {
         return list;
     };
     const resetRecordForm = () => {
-        setRecordSelectedCustomerId(''); setAmount(''); setNotes(''); setPaymentMode('Cash'); setRecordDate(new Date()); setExtraPays([]);
+        setRecordSelectedCustomerId(''); setAmount(''); setNotes(''); setNotesEdited(false); setPaymentMode('Cash'); setRecordDate(new Date()); setPaidDate(new Date()); setExtraPays([]);
     };
 
     const handleSubmitPayment = async () => {
@@ -124,8 +156,12 @@ export default function ReceivedPage() {
         setLoading(true, 'Recording Payment...');
 
         try {
+            // Each payment keeps its Balance / Closing Balance as on its date (like the C# transactions table).
+            let running = balanceOnDate;
             for (const p of list) {
-                await addPayment({ customerId: recordSelectedCustomerId, amount: p.amount, notes, paymentMode: p.mode, date: recordDate });
+                const prevBalance = running;
+                running = Number((running - p.amount).toFixed(2));
+                await addPayment({ customerId: recordSelectedCustomerId, amount: p.amount, notes, paymentMode: p.mode, date: paidDate || new Date(), prevBalance, closingBalance: running });
             }
             toast({ title: 'Payment Recorded', description: `₹${formatINR(paymentAmount)} from ${recordSelectedCustomer?.name_en}${list.length > 1 ? ` (${list.length} payments)` : ''}.` });
             resetRecordForm();
@@ -149,19 +185,23 @@ export default function ReceivedPage() {
         setLoading(true, 'Recording & Preparing Print...');
 
         try {
+            // Each payment keeps its Balance / Closing Balance as on its date (like the C# transactions table).
+            let running = balanceOnDate;
             for (const p of list) {
-                await addPayment({ customerId: recordSelectedCustomerId, amount: p.amount, notes, paymentMode: p.mode, date: recordDate });
+                const prevBalance = running;
+                running = Number((running - p.amount).toFixed(2));
+                await addPayment({ customerId: recordSelectedCustomerId, amount: p.amount, notes, paymentMode: p.mode, date: paidDate || new Date(), prevBalance, closingBalance: running });
             }
 
             const printData = {
                 customer: recordSelectedCustomer,
-                receivedDate: recordDate ? recordDate.toISOString() : new Date().toISOString(),
+                receivedDate: (paidDate || new Date()).toISOString(),
                 receivedCash: paymentAmount,
                 paymentMode: list[0].mode,
                 // One line per payment (amount + mode) on the receipt and the shared PDF.
                 entries: list.map(p => ({ amount: p.amount, mode: p.mode })),
-                prevBalance: currentBalance,
-                finalBalance: currentBalance - paymentAmount,
+                prevBalance: balanceOnDate,
+                finalBalance: balanceOnDate - paymentAmount,
             };
 
             sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
@@ -185,20 +225,23 @@ export default function ReceivedPage() {
     const openReceiptForPayment = (p: Payment, share: boolean) => {
         const pDate = p.date?.toDate ? p.date.toDate() : new Date(p.date);
         let finalBalance = customerBalances[p.customerId] || 0;
+        let fromLedger = false;
         try {
             const { transactions } = getCustomerLedger(p.customerId, { from: new Date(2000, 0, 1), to: pDate });
             const tx = transactions.find((t) => t.paymentId === p.id);
-            if (tx) finalBalance = tx.balance;
+            if (tx) { finalBalance = tx.balance; fromLedger = true; }
         } catch (e) {
             console.warn('Receipt: ledger lookup failed, using current balance', e);
         }
+        // Ledger value found above is current; the saved balances are only a fallback.
+        const saved = !fromLedger && typeof p.closingBalance === 'number';
         const printData = {
             customer: customers.find((c) => c.id === p.customerId),
             receivedDate: (isNaN(pDate.getTime()) ? new Date() : pDate).toISOString(),
             receivedCash: p.amount,
             paymentMode: p.paymentMode || 'Cash',
-            prevBalance: finalBalance + p.amount,
-            finalBalance,
+            prevBalance: saved ? (p.prevBalance ?? p.closingBalance! + p.amount) : finalBalance + p.amount,
+            finalBalance: saved ? p.closingBalance! : finalBalance,
         };
         sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
         window.open(`/print/payment-receipt?paper=thermal${share ? '&share=pdf' : ''}`, '_blank');
@@ -230,7 +273,9 @@ export default function ReceivedPage() {
         }
         setIsSaving(true);
         try {
-            await updatePayment(editingTx.id, { amount: newAmt, notes: editNotes, paymentMode: editPaymentMode, date: editRecordDate });
+            const editDay = editRecordDate || new Date();
+            const prevBalance = balanceAsOn(editingTx.customerId, editDay, editingTx.id);
+            await updatePayment(editingTx.id, { amount: newAmt, notes: editNotes, paymentMode: editPaymentMode, date: editRecordDate, prevBalance, closingBalance: Number((prevBalance - newAmt).toFixed(2)) });
             toast({ title: 'Payment Updated' });
             setEditModalOpen(false);
         } catch {
@@ -317,6 +362,32 @@ export default function ReceivedPage() {
         });
     }, [payments, historyFilterCustomerId, historyFilterFromDate, historyFilterToDate]);
 
+    /** Balance / Closing Balance of each listed payment as on its date. Worked out
+     *  from the customer's ledger (one pass per customer), so a payment entered later
+     *  with an older date also corrects the payments after it. The balances saved with
+     *  the payment are used only if the ledger cannot give them. */
+    const rowBalances = useMemo(() => {
+        const out: Record<string, { prev: number; closing: number }> = {};
+        const byCustomer: Record<string, Payment[]> = {};
+        for (const p of historyPayments) (byCustomer[p.customerId] ||= []).push(p);
+        for (const [cid, list] of Object.entries(byCustomer)) {
+            try {
+                const dates = list.map(p => (p.date?.toDate ? p.date.toDate() : new Date(p.date)).getTime()).filter(t => !isNaN(t));
+                if (!dates.length) continue;
+                const { transactions } = getCustomerLedger(cid, { from: new Date(Math.min(...dates)), to: new Date(Math.max(...dates)) });
+                for (const t of transactions) {
+                    if (t.paymentId) out[t.paymentId] = { prev: t.balance + (t.receivedAmount || 0), closing: t.balance };
+                }
+            } catch { /* fall back to the saved balances below */ }
+            for (const p of list) {
+                if (!out[p.id] && typeof p.closingBalance === 'number') {
+                    out[p.id] = { prev: p.prevBalance ?? p.closingBalance + p.amount, closing: p.closingBalance };
+                }
+            }
+        }
+        return out;
+    }, [historyPayments, getCustomerLedger]);
+
     // Total for filtered results (only when a date filter is active)
     const isDateFilterActive = !!historyFilterFromDate || !!historyFilterToDate;
     const historyTotal = useMemo(
@@ -335,11 +406,12 @@ export default function ReceivedPage() {
             <Card>
                 <CardHeader className="flex flex-col sm:flex-row items-start justify-between gap-4">
                     <div className="space-y-1.5">
-                        <CardTitle className="font-headline text-xl md:text-2xl">Record Payment</CardTitle>
-                        <CardDescription>Record a payment received from a customer to update their balance.</CardDescription>
+                        <CardTitle className="font-headline text-xl md:text-2xl">Receipt Form</CardTitle>
+                        <CardDescription>Balance Up To: the balance is worked out up to this date. Paid Date: the date the payment is recorded on.</CardDescription>
                     </div>
-                    <div className="grid gap-2 w-full sm:w-[180px]">
-                        <Label>Date</Label>
+                    <div className="flex w-full sm:w-auto gap-3">
+                    <div className="grid gap-2 flex-1 sm:w-[180px]">
+                        <Label>Balance Up To</Label>
                         <Popover open={recordDateOpen} onOpenChange={setRecordDateOpen} modal={true}>
                             <PopoverTrigger asChild>
                                 <Button variant="outline" className={cn('w-full justify-start text-left font-normal h-11', !recordDate && 'text-muted-foreground')}
@@ -356,27 +428,49 @@ export default function ReceivedPage() {
                             </PopoverContent>
                         </Popover>
                     </div>
+                    <div className="grid gap-2 flex-1 sm:w-[180px]">
+                        <Label>Paid Date</Label>
+                        <Popover open={paidDateOpen} onOpenChange={setPaidDateOpen} modal={true}>
+                            <PopoverTrigger asChild>
+                                <Button variant="outline" className={cn('w-full justify-start text-left font-normal h-11', !paidDate && 'text-muted-foreground')}
+                                    onFocus={() => { if (!paidDate) setPaidDate(new Date()); }}
+                                    onKeyDown={e => handleDateKeyDown(e, paidDate, setPaidDate)}
+                                    onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.focus(); }}
+                                >
+                                    <CalendarIcon className="mr-2 h-4 w-4" />
+                                    {paidDate ? format(paidDate, 'dd-MM-yyyy') : <span>Pick</span>}
+                                </Button>
+                            </PopoverTrigger>
+                            <PopoverContent className="w-auto p-0" align="end">
+                                <Calendar mode="single" selected={paidDate} onSelect={(d) => { if (d) setPaidDate(d); setPaidDateOpen(false); }} initialFocus />
+                            </PopoverContent>
+                        </Popover>
+                    </div>
+                    </div>
                 </CardHeader>
-                <CardContent className="p-4 md:p-6 space-y-5">
+                <CardContent className="p-4 md:p-6">
+                  {/* C# Receipt Form layout: entry fields on the left, Description on the right. */}
+                  <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_17rem] md:gap-6">
+                   <div className="space-y-5 min-w-0">
                     <div className="grid gap-2">
                         <Label>Customer</Label>
-                        <ReactSelect instanceId="record-customer-select" placeholder="Select customer..." isClearable
+                        <ReactSelect instanceId="record-customer-select" placeholder="Search by name or id..." isClearable
                             options={custOptions}
                             value={recordSelectedCustomer ? { value: recordSelectedCustomer.id, label: `${recordSelectedCustomer.name_en} (${recordSelectedCustomer.name_ta})` } : null}
                             onChange={o => setRecordSelectedCustomerId(o ? o.value : '')}
                             styles={rsStyles} filterOption={filterOption} isDisabled={isManager} />
                     </div>
-                    {recordSelectedCustomerId && (
-                        <div className="grid grid-cols-2 gap-4 rounded-lg border p-4">
-                            <div><Label>Current Balance</Label><p className="text-xl md:text-2xl font-bold font-mono">₹{formatINR(currentBalance)}</p></div>
-                            <div className="text-right"><Label>New Balance</Label><p className="text-xl md:text-2xl font-bold font-mono">₹{formatINR(newBalance)}</p></div>
+                    <div className="grid gap-2">
+                        <Label>Balance <span className="text-muted-foreground font-normal">(up to {isToday ? 'today' : format(recordDay, 'dd-MM-yyyy')})</span></Label>
+                        <div className="h-11 rounded-md border bg-muted px-3 flex items-center justify-end font-mono font-bold text-lg">
+                            {recordSelectedCustomerId ? `₹${formatINR(balanceOnDate)}` : '-'}
                         </div>
-                    )}
+                    </div>
                     {/* Payments: amount + mode per row; + adds another payment (e.g. part Cash, part UPI). */}
                     <div className="grid gap-2">
                         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
-                            <Label htmlFor="amount">Payment Amount (₹)</Label>
-                            <Label htmlFor="payment-mode">Payment Mode</Label>
+                            <Label htmlFor="amount">Cash Received (₹)</Label>
+                            <Label htmlFor="payment-mode">Mode of Payment</Label>
                             <span />
                         </div>
                         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_2.75rem] gap-2">
@@ -421,12 +515,23 @@ export default function ReceivedPage() {
                         )}
                     </div>
                     <div className="grid gap-2">
-                        <Label htmlFor="notes">Notes (Optional)</Label>
-                        <Textarea id="notes" placeholder="e.g., Cash payment" value={notes} onChange={e => setNotes(e.target.value)} disabled={!recordSelectedCustomerId || isManager} className="w-full text-base" />
+                        <Label>Closing Balance</Label>
+                        <div className="h-11 rounded-md border bg-muted px-3 flex items-center justify-end font-mono font-bold text-lg text-primary">
+                            {recordSelectedCustomerId ? `₹${formatINR(closingBalance)}` : '-'}
+                        </div>
                     </div>
+                   </div>
+                   <div className="grid gap-2 content-start">
+                        <Label htmlFor="notes">Description</Label>
+                        <Textarea id="notes" placeholder="e.g., Cash payment" value={notes} onChange={e => { setNotes(e.target.value); setNotesEdited(true); }} disabled={!recordSelectedCustomerId || isManager} className="w-full text-base min-h-[90px] resize-none" />
+                   </div>
+                  </div>
                 </CardContent>
                 <CardFooter className="p-4 md:p-6 pt-0">
-                    <div className="flex w-full gap-3">
+                    <div className="flex w-full flex-wrap sm:flex-nowrap gap-3">
+                        <Button size="lg" variant="outline" onClick={resetRecordForm} disabled={isSaving} className="h-12 text-base sm:w-28">
+                            <X className="mr-2 h-4 w-4" /> Clear
+                        </Button>
                         <Button size="lg" onClick={handleSubmitPayment} disabled={!recordSelectedCustomerId || !amount || isManager || isSaving} className="flex-1 h-12 text-base">
                             <Save className="mr-2 h-4 w-4" /> Record Payment
                         </Button>
@@ -527,14 +632,16 @@ export default function ReceivedPage() {
 
                     {/* Desktop Table */}
                     <div className="payments-history-desktop overflow-x-auto rounded-md border">
-                        <Table className="w-full min-w-[500px] text-sm">
+                        <Table className="w-full min-w-[700px] text-sm">
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>Date</TableHead>
-                                    <TableHead>Customer</TableHead>
+                                    <TableHead>Name</TableHead>
+                                    <TableHead className="text-right">Balance</TableHead>
+                                    <TableHead className="text-right">Cash Paid</TableHead>
                                     <TableHead>Mode</TableHead>
-                                    <TableHead>Notes</TableHead>
-                                    <TableHead className="text-right">Received Amt</TableHead>
+                                    <TableHead className="text-right">Closing Balance</TableHead>
+                                    <TableHead>Description</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -542,22 +649,25 @@ export default function ReceivedPage() {
                                     historyPayments.map((p, i) => {
                                         const pDate = p.date?.toDate ? p.date.toDate() : new Date(p.date);
                                         const cust = customers.find(c => c.id === p.customerId);
+                                        const bal = rowBalances[p.id];
                                         return (
                                             <TableRow key={i} className="cursor-pointer hover:bg-muted/50" onDoubleClick={() => handleEditClick(p)}>
-                                                <TableCell>{!isNaN(pDate.getTime()) ? format(pDate, 'dd-MM-yyyy') : '-'}</TableCell>
+                                                <TableCell className="whitespace-nowrap">{!isNaN(pDate.getTime()) ? format(pDate, 'dd-MM-yyyy') : '-'}</TableCell>
                                                 <TableCell>{cust?.name_en || p.customerId}</TableCell>
+                                                <TableCell className="text-right font-mono">{bal ? formatINR(bal.prev) : '-'}</TableCell>
+                                                <TableCell className="text-right font-mono text-foreground font-bold text-base">₹{formatINR(p.amount)}</TableCell>
                                                 <TableCell>
                                                     <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary text-secondary-foreground">
                                                         {p.paymentMode || 'Cash'}
                                                     </span>
                                                 </TableCell>
+                                                <TableCell className="text-right font-mono font-bold">{bal ? formatINR(bal.closing) : '-'}</TableCell>
                                                 <TableCell className="text-muted-foreground">{p.notes || '-'}</TableCell>
-                                                <TableCell className="text-right font-mono text-foreground font-bold text-base">₹{formatINR(p.amount)}</TableCell>
                                             </TableRow>
                                         );
                                     })
                                 ) : (
-                                    <TableRow><TableCell colSpan={5} className="h-24 text-center">No payment entries found.</TableCell></TableRow>
+                                    <TableRow><TableCell colSpan={7} className="h-24 text-center">No payment entries found.</TableCell></TableRow>
                                 )}
                             </TableBody>
                         </Table>
@@ -593,6 +703,12 @@ export default function ReceivedPage() {
                                             <span className="text-muted-foreground">Received:</span>
                                             <span className="font-mono font-bold text-base text-foreground">₹{formatINR(p.amount)}</span>
                                         </div>
+                                        {rowBalances[p.id] && (
+                                            <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+                                                <span>Balance ₹{formatINR(rowBalances[p.id].prev)}</span>
+                                                <span>Closing ₹{formatINR(rowBalances[p.id].closing)}</span>
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })
