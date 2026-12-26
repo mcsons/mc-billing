@@ -34,7 +34,7 @@ export default function ReceivedPage() {
     const {
         customers, customerBalances, payments,
         addPayment, updatePayment, softDeletePayment,
-        getCustomerLedger, currentUser, liveBillSummaries,
+        getCustomerLedger, currentUser,
     } = useData();
     const { toast } = useToast();
     const showAlertDialog = useAlertDialog();
@@ -115,17 +115,6 @@ export default function ReceivedPage() {
         } catch {
             return customerBalances[customerId] || 0;
         }
-    };
-    /** Date of the customer's last bill on or before `day` (for "Last Bill Date" on the receipt). */
-    const lastBillDateOn = (customerId: string, day: Date): string | undefined => {
-        const end = new Date(day); end.setHours(23, 59, 59, 999);
-        let best = 0;
-        for (const b of liveBillSummaries || []) {
-            if (b.customerId !== customerId || !(b.amount > 0) || !b.date) continue;
-            const t = ((b.date as any)?.toDate ? (b.date as any).toDate() : new Date(b.date as any)).getTime();
-            if (t <= end.getTime() && t > best) best = t;
-        }
-        return best ? new Date(best).toISOString() : undefined;
     };
     const recordDay = recordDate || new Date();
     const balanceOnDate = recordSelectedCustomerId ? balanceAsOn(recordSelectedCustomerId, recordDay) : 0;
@@ -215,7 +204,8 @@ export default function ReceivedPage() {
                 entries: list.map(p => ({ amount: p.amount, mode: p.mode })),
                 prevBalance: balanceOnDate,
                 finalBalance: balanceOnDate - paymentAmount,
-                lastBillDate: lastBillDateOn(recordSelectedCustomerId, recordDay),
+                // Date shown on the receipt: the Balance Up To date (today unless changed).
+                lastBillDate: recordDay.toISOString(),
             };
 
             sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
@@ -256,7 +246,12 @@ export default function ReceivedPage() {
             paymentMode: p.paymentMode || 'Cash',
             prevBalance: saved ? (p.prevBalance ?? p.closingBalance! + p.amount) : finalBalance + p.amount,
             finalBalance: saved ? p.closingBalance! : finalBalance,
-            lastBillDate: lastBillDateOn(p.customerId, isNaN(pDate.getTime()) ? new Date() : pDate),
+            // Balance Up To date used when it was recorded (from its auto description), else its date.
+            lastBillDate: (() => {
+                const m = /received up to (\d{2})-(\d{2})-(\d{4})/.exec(p.notes || '');
+                const d = m ? new Date(+m[3], +m[2] - 1, +m[1]) : pDate;
+                return (isNaN(d.getTime()) ? new Date() : d).toISOString();
+            })(),
         };
         sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
         window.open(`/print/payment-receipt?paper=thermal${share ? '&share=pdf' : ''}`, '_blank');
