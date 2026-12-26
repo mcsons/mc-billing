@@ -2032,8 +2032,8 @@ export default function BillingPage() {
                           <thead>
                             <tr className="text-xs font-semibold uppercase text-muted-foreground lg:text-sm">
                               <th className="pb-0.5 text-left font-semibold">Product</th>
-                              <th className="w-[5.5rem] pb-0.5 text-right font-semibold">KGS</th>
                               <th className="w-[5.5rem] pb-0.5 text-right font-semibold">BOX</th>
+                              <th className="w-[5.5rem] pb-0.5 text-right font-semibold">KGS</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -2041,10 +2041,10 @@ export default function BillingPage() {
                               <tr key={row.id}>
                                 <td className="min-w-0 break-words py-0.5 pr-2 font-medium">{row.name}</td>
                                 <td className="py-0.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                                  {row.kgs !== null ? `₹${formatPriceCell(row.kgs)}` : '—'}
+                                  {row.box !== null ? `₹${formatPriceCell(row.box)}` : '—'}
                                 </td>
                                 <td className="py-0.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                                  {row.box !== null ? `₹${formatPriceCell(row.box)}` : '—'}
+                                  {row.kgs !== null ? `₹${formatPriceCell(row.kgs)}` : '—'}
                                 </td>
                               </tr>
                             ))}
