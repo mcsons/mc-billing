@@ -625,7 +625,14 @@ export default function BillingPage() {
               const billDate = toJsDate(billToLoad.date);
               setPaidAmount(linked.length > 1 ? String(first.amount) : (billToLoad.paidAmount?.toString() || ''));
               const linkedDate = toJsDate(first?.date);
-              setPaidDate(linkedDate && !(billDate && isSameDay(linkedDate, billDate)) ? linkedDate : null);
+              const hasPaid = !!first || (billToLoad.paidAmount || 0) > 0;
+              if (hasPaid) {
+                // A payment already exists: keep its own date (don't move a recorded payment).
+                setPaidDate(linkedDate && !(billDate && isSameDay(linkedDate, billDate)) ? linkedDate : null);
+              } else {
+                // Nothing paid yet on an old bill: a new payment defaults to today.
+                setPaidDate(billDate && !isSameDay(billDate, new Date()) ? new Date() : null);
+              }
               setPaidMode(toPayMode(first?.paymentMode));
               setPaidMeta({ paymentId: first?.id, origMode: first?.paymentMode });
               setExtraPayments(linked.slice(1).map(p => ({

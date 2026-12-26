@@ -24,6 +24,8 @@ interface PrintData {
     paymentMode?: string;
     /** One entry per payment when several were recorded together (amount + mode). */
     entries?: { amount: number; mode: string }[];
+    /** The customer's last bill date on or before the balance date. */
+    lastBillDate?: string;
 }
 
 function PrintPaymentReceiptContent() {
@@ -31,7 +33,6 @@ function PrintPaymentReceiptContent() {
   const searchParams = useSearchParams();
   const paper = searchParams.get('paper') || 'thermal';
   const [printData, setPrintData] = useState<PrintData | null>(null);
-  const [printedDate, setPrintedDate] = useState<Date>(new Date());
   const [isSharing, setIsSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   /** true while printing on 3-inch paper (Print 3'); otherwise the 4-inch layout. */
@@ -159,8 +160,9 @@ function PrintPaymentReceiptContent() {
   const rows = printData.entries?.length
     ? printData.entries
     : [{ amount: receivedCash, mode: paymentMode || 'Cash' }];
-  const receivedLabel = rows.length > 1 ? 'Total Received (-)' : 'Received (-)';
   const rowDate = isValidDate ? format(bDate, 'dd-MM-yy') : '-';
+  const lbd = printData.lastBillDate ? new Date(printData.lastBillDate) : null;
+  const lastBillDateText = lbd && !isNaN(lbd.getTime()) ? format(lbd, 'dd-MM-yyyy') : '-';
 
   return (
     <div>
@@ -251,8 +253,8 @@ function PrintPaymentReceiptContent() {
                 </div>
                 <div className="text-right">
                      <p className="bill-date">
-                         <span className="font-semibold block">Date:</span> 
-                         <strong>{format(printedDate, 'dd-MM-yyyy')}</strong>
+                         <span className="font-semibold block">Last Bill Date:</span>
+                         <strong>{lastBillDateText}</strong>
                      </p>
                 </div>
             </div>
@@ -265,9 +267,9 @@ function PrintPaymentReceiptContent() {
                   </TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableHead className="col-date">Received Date</TableHead>
+                  <TableHead className="col-date">வரவு தேதி</TableHead>
                   <TableHead className="col-mode">Mode</TableHead>
-                  <TableHead className="col-received text-right">Received</TableHead>
+                  <TableHead className="col-received text-right">வரவு</TableHead>
                 </TableRow>
                  <TableRow>
                   <TableCell colSpan={3} className="p-0">
@@ -288,28 +290,25 @@ function PrintPaymentReceiptContent() {
               </TableBody>
             </Table>
             
-            <div className="flex justify-end mt-2">
-                 <div className="w-full max-w-[300px] totals-section">
-                    <table className="summary-table">
-                        <tbody>
-                            <tr>
-                                <td className="summary-label">Prev Balance</td>
-                                <td className="summary-colon">:</td>
-                                <td className="summary-value font-mono">₹{prevBalance.toFixed(2)}</td>
-                            </tr>
-                            <tr>
-                                <td className="summary-label">{receivedLabel}</td>
-                                <td className="summary-colon">:</td>
-                                <td className="summary-value font-mono">₹{receivedCash.toFixed(2)}</td>
-                            </tr>
-                            <tr className="summary-divider-row summary-final-balance">
-                                <td className="summary-label">Final Balance</td>
-                                <td className="summary-colon">:</td>
-                                <td className="summary-value font-mono">₹{finalBalance.toFixed(2)}</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
+            {/* Total of the received column, then the Tamil totals (as on the old receipt). */}
+            <div className="rcv-total">{receivedCash.toFixed(2)}</div>
+            <div className="totals-section">
+                <table className="summary-table">
+                    <tbody>
+                        <tr>
+                            <td className="summary-label">கடைசி பில் தொகை</td>
+                            <td className="summary-value">{prevBalance.toFixed(2)}</td>
+                        </tr>
+                        <tr>
+                            <td className="summary-label">மொத்த வரவு</td>
+                            <td className="summary-value">{receivedCash.toFixed(2)}</td>
+                        </tr>
+                        <tr className="summary-divider-row summary-final-balance">
+                            <td className="summary-label">மொத்த பாக்கி :</td>
+                            <td className="summary-value">{finalBalance.toFixed(2)}</td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
 
             <footer className="print-footer">Developed by MC & SONS</footer>
@@ -337,14 +336,14 @@ function PrintPaymentReceiptContent() {
           <div style={{ textAlign: 'center', fontSize: '16px', margin: '2px 0 8px' }}>Received Amount</div>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '14px', marginBottom: '8px' }}>
             <div>Cust Name: {customer?.name_ta || customer?.name_en || '-'}</div>
-            <div>Date: {format(printedDate, 'dd-MM-yyyy')}</div>
+            <div>Last Bill Date: {lastBillDateText}</div>
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px' }}>
             <thead>
               <tr style={{ borderTop: '1px solid #000', borderBottom: '1px solid #000' }}>
-                <th style={{ textAlign: 'left', padding: '4px 0' }}>Received Date</th>
+                <th style={{ textAlign: 'left', padding: '4px 0' }}>வரவு தேதி</th>
                 <th style={{ textAlign: 'left', padding: '4px 0' }}>Mode</th>
-                <th style={{ textAlign: 'right', padding: '4px 0' }}>Received</th>
+                <th style={{ textAlign: 'right', padding: '4px 0' }}>வரவு</th>
               </tr>
             </thead>
             <tbody>
@@ -352,25 +351,31 @@ function PrintPaymentReceiptContent() {
               <tr key={i}>
                 <td style={{ padding: '4px 0' }}>{rowDate}</td>
                 <td style={{ padding: '4px 0' }}>{r.mode || 'Cash'}</td>
-                <td style={{ padding: '4px 0', textAlign: 'right' }}>₹{r.amount.toFixed(2)}</td>
+                <td style={{ padding: '4px 0', textAlign: 'right' }}>{r.amount.toFixed(2)}</td>
               </tr>
               ))}
             </tbody>
           </table>
-          <div style={{ borderTop: '1px solid #000', margin: '6px 0 8px' }} />
+          <div style={{ marginLeft: 'auto', width: '36%', borderTop: '1px solid #000', borderBottom: '1px solid #000', textAlign: 'right', padding: '3px 0', marginTop: '4px', fontSize: '15px' }}>{receivedCash.toFixed(2)}</div>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '15px' }}>
             <tbody>
-              <tr><td style={{ padding: '2px 0' }}>Prev Balance</td><td style={{ width: '16px' }}>:</td><td style={{ textAlign: 'right' }}>₹{prevBalance.toFixed(2)}</td></tr>
-              <tr><td style={{ padding: '2px 0' }}>{receivedLabel}</td><td>:</td><td style={{ textAlign: 'right' }}>₹{receivedCash.toFixed(2)}</td></tr>
+              <tr><td style={{ padding: '2px 0' }}>கடைசி பில் தொகை</td><td style={{ textAlign: 'right' }}>{prevBalance.toFixed(2)}</td></tr>
+              <tr><td style={{ padding: '2px 0' }}>மொத்த வரவு</td><td style={{ textAlign: 'right' }}>{receivedCash.toFixed(2)}</td></tr>
               <tr style={{ borderTop: '1px solid #000' }}>
-                <td style={{ padding: '4px 0', fontSize: '16px' }}>Final Balance</td><td>:</td>
-                <td style={{ textAlign: 'right', fontSize: '17px' }}>₹{finalBalance.toFixed(2)}</td>
+                <td style={{ padding: '4px 0', fontSize: '16px' }}>மொத்த பாக்கி :</td>
+                <td style={{ textAlign: 'right', fontSize: '17px' }}>{finalBalance.toFixed(2)}</td>
               </tr>
             </tbody>
           </table>
           <div style={{ marginTop: '14px', fontSize: '10px', fontStyle: 'italic' }}>Developed by MC &amp; SONS</div>
         </div>
         <style jsx global>{`
+        /* Received total under the table (all papers; borders 1px on 3-inch). */
+        .rcv-total { margin: 2px 0 0 auto; width: 36%; border-top: 2px solid #000; border-bottom: 2px solid #000; text-align: right; padding: 2px 4px; font-weight: 800; font-size: 15px; box-sizing: border-box; }
+        .totals-section .summary-table { width: 100%; }
+        .totals-section { margin-top: 8px; }
+        .totals-section .summary-value { text-align: right; }
+        .print-root.three .rcv-total { border-width: 1px 0; padding: 1px 0; font-size: 10pt; }
         /* Logo on the 4-inch thermal print (same image and size as the 4-inch bill). */
         .print-root.thermal .bill-logo { display: block; width: 29mm; height: auto; margin: 0 auto 1.5mm; }
         /* ===============================

@@ -21,7 +21,7 @@ import { format, isSameDay, startOfDay, endOfDay, startOfWeek, endOfWeek } from 
 import {
     Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
-import { Transaction, Payment } from '@/lib/data';
+import { Payment } from '@/lib/data';
 import ReactSelect from 'react-select';
 import { useLoading } from '@/context/LoadingContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -34,7 +34,7 @@ export default function ReceivedPage() {
     const {
         customers, customerBalances, payments,
         addPayment, updatePayment, softDeletePayment,
-        getCustomerLedger, currentUser,
+        getCustomerLedger, currentUser, liveBillSummaries,
     } = useData();
     const { toast } = useToast();
     const showAlertDialog = useAlertDialog();
@@ -115,6 +115,17 @@ export default function ReceivedPage() {
         } catch {
             return customerBalances[customerId] || 0;
         }
+    };
+    /** Date of the customer's last bill on or before `day` (for "Last Bill Date" on the receipt). */
+    const lastBillDateOn = (customerId: string, day: Date): string | undefined => {
+        const end = new Date(day); end.setHours(23, 59, 59, 999);
+        let best = 0;
+        for (const b of liveBillSummaries || []) {
+            if (b.customerId !== customerId || !(b.amount > 0) || !b.date) continue;
+            const t = ((b.date as any)?.toDate ? (b.date as any).toDate() : new Date(b.date as any)).getTime();
+            if (t <= end.getTime() && t > best) best = t;
+        }
+        return best ? new Date(best).toISOString() : undefined;
     };
     const recordDay = recordDate || new Date();
     const balanceOnDate = recordSelectedCustomerId ? balanceAsOn(recordSelectedCustomerId, recordDay) : 0;
@@ -204,6 +215,7 @@ export default function ReceivedPage() {
                 entries: list.map(p => ({ amount: p.amount, mode: p.mode })),
                 prevBalance: balanceOnDate,
                 finalBalance: balanceOnDate - paymentAmount,
+                lastBillDate: lastBillDateOn(recordSelectedCustomerId, recordDay),
             };
 
             sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
@@ -244,6 +256,7 @@ export default function ReceivedPage() {
             paymentMode: p.paymentMode || 'Cash',
             prevBalance: saved ? (p.prevBalance ?? p.closingBalance! + p.amount) : finalBalance + p.amount,
             finalBalance: saved ? p.closingBalance! : finalBalance,
+            lastBillDate: lastBillDateOn(p.customerId, isNaN(pDate.getTime()) ? new Date() : pDate),
         };
         sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
         window.open(`/print/payment-receipt?paper=thermal${share ? '&share=pdf' : ''}`, '_blank');
@@ -288,14 +301,22 @@ export default function ReceivedPage() {
     };
 
     // Delete
-    const handleDeleteClick = (tx: Transaction) => {
-        if (!tx.paymentId) return;
+    // Balances (customer balance, ledger, history Balance / Closing columns) are all
+    // worked out from the non-deleted payments, so they update by themselves.
+    // Payments saved from a bill are deleted from that bill in Main Billing instead,
+    // so the bill's Paid amount stays in step.
+    const handleDeleteClick = (p: Payment) => {
+        if (p.linkedBillId) {
+            toast({ variant: 'destructive', title: 'Bill payment', description: `This payment was entered on bill ${p.linkedBillId}. Remove it from that bill in Main Billing.` });
+            return;
+        }
+        const name = customers.find(c => c.id === p.customerId)?.name_en || p.customerId;
         showAlertDialog({
             title: 'Delete Payment Entry',
-            description: `Delete received entry of ₹${formatINR(tx.receivedAmount ?? 0)}? This cannot be undone.`,
+            description: `Delete ₹${formatINR(p.amount)} (${p.paymentMode || 'Cash'}) received from ${name}? The balance will be recalculated.`,
             onConfirm: async () => {
                 try {
-                    await softDeletePayment(tx.paymentId!);
+                    await softDeletePayment(p.id);
                     toast({ title: 'Payment Deleted', description: 'Entry removed and balances updated.' });
                 } catch {
                     toast({ variant: 'destructive', title: 'Error', description: 'Failed to delete payment.' });
@@ -644,6 +665,7 @@ export default function ReceivedPage() {
                                     <TableHead>Mode</TableHead>
                                     <TableHead className="text-right">Closing Balance</TableHead>
                                     <TableHead>Description</TableHead>
+                                    {!isManager && <TableHead className="w-10"><span className="sr-only">Delete</span></TableHead>}
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -665,11 +687,18 @@ export default function ReceivedPage() {
                                                 </TableCell>
                                                 <TableCell className="text-right font-mono font-bold">{bal ? formatINR(bal.closing) : '-'}</TableCell>
                                                 <TableCell className="text-muted-foreground">{p.notes || '-'}</TableCell>
+                                                {!isManager && (
+                                                    <TableCell className="w-10 p-1 text-right">
+                                                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive" title={p.linkedBillId ? `Entered on bill ${p.linkedBillId}` : 'Delete payment'} aria-label="Delete payment" onClick={(e) => { e.stopPropagation(); handleDeleteClick(p); }} onDoubleClick={(e) => e.stopPropagation()}>
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </Button>
+                                                    </TableCell>
+                                                )}
                                             </TableRow>
                                         );
                                     })
                                 ) : (
-                                    <TableRow><TableCell colSpan={7} className="h-24 text-center">No payment entries found.</TableCell></TableRow>
+                                    <TableRow><TableCell colSpan={isManager ? 7 : 8} className="h-24 text-center">No payment entries found.</TableCell></TableRow>
                                 )}
                             </TableBody>
                         </Table>
@@ -694,9 +723,16 @@ export default function ReceivedPage() {
                                                 <span className="font-semibold text-sm">{cust?.name_en || p.customerId}</span>
                                                 <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary text-secondary-foreground">{p.paymentMode || 'Cash'}</span>
                                             </div>
-                                            <span className="text-xs text-muted-foreground mt-0.5">
-                                                {!isNaN(pDate.getTime()) ? format(pDate, 'dd-MM-yyyy') : '-'}
-                                            </span>
+                                            <div className="flex items-center gap-1">
+                                                <span className="text-xs text-muted-foreground mt-0.5">
+                                                    {!isNaN(pDate.getTime()) ? format(pDate, 'dd-MM-yyyy') : '-'}
+                                                </span>
+                                                {!isManager && (
+                                                    <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label="Delete payment" onClick={(e) => { e.stopPropagation(); handleDeleteClick(p); }} onDoubleClick={(e) => e.stopPropagation()}>
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </Button>
+                                                )}
+                                            </div>
                                         </div>
                                         {/* Notes - always visible */}
                                         <div className="mt-1 text-xs text-muted-foreground">{p.notes || '-'}</div>
