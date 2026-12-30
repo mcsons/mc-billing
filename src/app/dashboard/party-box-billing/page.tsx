@@ -1220,15 +1220,14 @@ export default function PartyBoxBillingPage() {
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-3">
                   <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Prev Balance Box">Prev Balance</Label>
-                    <Input type="number" onWheel={stopWheelChange} value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
+                    <Input type="number" inputMode="numeric" pattern="[0-9]*" onWheel={stopWheelChange} value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
                   </div>
                   <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Today's Fish Box">Today's Box</Label>
                     <Input
                       id="todays-fish-box-input"
                       ref={todaysFishBoxRef}
-                      inputMode="numeric"
-                      type="number" onWheel={stopWheelChange}
+                      type="number" inputMode="numeric" pattern="[0-9]*" onWheel={stopWheelChange}
                       value={localTfText}
                       onChange={(e) => setLocalTfText(e.target.value)}
                       onBlur={handleTfDirectEdit}
@@ -1268,7 +1267,7 @@ export default function PartyBoxBillingPage() {
                   <div className="grid gap-1.5 min-w-0 content-start lg:relative">
                   <Label className="text-xs sm:text-sm truncate" title="Empty Box">Empty Box</Label>
                     <Input 
-                      type="number" onWheel={stopWheelChange} 
+                      type="number" inputMode="numeric" pattern="[0-9]*" onWheel={stopWheelChange} 
                       ref={emptyBoxRef} 
                       value={manualEmptyBox} 
                       onChange={e => setManualEmptyBox(e.target.value)}
@@ -1690,7 +1689,7 @@ export default function PartyBoxBillingPage() {
               <Label htmlFor="entry-boxes" className="sm:text-right">Box Added</Label>
               <Input
                 id="entry-boxes"
-                type="number" onWheel={stopWheelChange}
+                type="number" inputMode="numeric" pattern="[0-9]*" onWheel={stopWheelChange}
                 value={entryBoxes}
                 onChange={(e) => setEntryBoxes(e.target.value)}
                 className="h-11 font-bold sm:col-span-3 sm:h-10"
@@ -1702,7 +1701,7 @@ export default function PartyBoxBillingPage() {
               <Label htmlFor="entry-empty" className="sm:text-right">Empty Boxes</Label>
               <Input
                 id="entry-empty"
-                type="number" onWheel={stopWheelChange}
+                type="number" inputMode="numeric" pattern="[0-9]*" onWheel={stopWheelChange}
                 placeholder="0"
                 value={entryEmptyBoxes}
                 onChange={(e) => setEntryEmptyBoxes(e.target.value)}
