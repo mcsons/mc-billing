@@ -213,6 +213,10 @@ export type SalesReportData = {
   totalQty: Record<string, number>;
   totalAmount: number;
   previousBalance: number;
+  /** Payments received within the report's dates (oldest first) and their total. */
+  receivedPayments?: { date: Date; mode: string; amount: number }[];
+  totalReceived?: number;
+  /** previousBalance + totalAmount - totalReceived */
   netAmount: number;
   dateRange: { from: Date; to: Date };
 };

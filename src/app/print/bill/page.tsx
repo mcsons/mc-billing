@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, Suspense, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, Suspense, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import {
@@ -47,6 +47,21 @@ function PrintPageContent() {
   const isFourInch = paper === 'thermal';
   const layout = isFourInch ? 'thermal3' : paper;
   const autoShare = searchParams.get('share') === 'pdf';
+  /** Receipt layouts: a customer name too long for one line beside Bill No / Date
+   *  is printed on its own full-width line below the Date instead of wrapping. */
+  const nameRef = useRef<HTMLElement>(null);
+  const [nameBelow, setNameBelow] = useState(false);
+  const nameKey = `${layout}|${billData?.customer?.id}|${billData?.customer?.name_ta}|${billData?.customer?.name_en}`;
+  useLayoutEffect(() => { setNameBelow(false); }, [nameKey]);
+  useLayoutEffect(() => {
+    if (layout !== 'thermal3' || nameBelow) return;
+    const check = () => {
+      // An inline element has one box per line: more than one means it wrapped.
+      if (nameRef.current && nameRef.current.getClientRects().length > 1) setNameBelow(true);
+    };
+    check();
+    document.fonts?.ready.then(check);
+  }, [nameKey, nameBelow, layout]);
 
   useEffect(() => {
     const sessionData = sessionStorage.getItem('billPrintData');
@@ -142,6 +157,10 @@ function PrintPageContent() {
   const receivedTotal = receivedList.reduce((s, p) => s + p.amount, 0);
   const fmtReceived = (n: number) => (layout === 'thermal3' ? String(Math.round(n)) : n.toFixed(2));
   const billDay = date ? format(new Date(date), 'yyyy-MM-dd') : '';
+
+  const customerName = customer?.id === 'WALK-IN'
+    ? (customer?.name_en && customer.name_en !== '--' ? customer.name_en : '--')
+    : (customer?.name_ta && customer.name_ta !== '--' ? customer.name_ta : (customer?.name_en || '-'));
 
   const displayDeliveryCharge = parseFloat(deliveryCharge.toString()) || 0;
 
@@ -262,17 +281,15 @@ function PrintPageContent() {
                     <strong>{customer?.id === 'WALK-IN' ? '-' : customer?.id}</strong>
                   </td>
                 </tr>
+                {!nameBelow && (
                 <tr>
                   <td className="py-0">Name</td>
                   <td className="py-0 text-center">:</td>
                   <td className="py-0 truncate pr-2">
-                    <strong>
-                      {customer?.id === 'WALK-IN'
-                        ? (customer?.name_en && customer.name_en !== '--' ? customer.name_en : '--')
-                        : (customer?.name_ta && customer.name_ta !== '--' ? customer.name_ta : (customer?.name_en || '-'))}
-                    </strong>
+                    <strong ref={nameRef}>{customerName}</strong>
                   </td>
                 </tr>
+                )}
               </tbody>
             </table>
             <table className="text-right">
@@ -292,6 +309,9 @@ function PrintPageContent() {
               </tbody>
             </table>
           </div>
+          {nameBelow && (
+            <div className="name-below">Name : <strong>{customerName}</strong></div>
+          )}
 
           <Table className="print-table">
             {/* table-layout:fixed reads column widths from <col> first; without
@@ -912,6 +932,8 @@ function PrintPageContent() {
           .print-root.thermal3 .mb-2.font-mono > table:first-child td:first-child,
           .print-root.thermal3 .mb-2.font-mono > table:last-child td:first-child { width: 1%; }
           .print-root.thermal3 .mb-2.font-mono .truncate { white-space: normal !important; }
+          /* Long name: its own line below Bill No / Date, across the full width. */
+          .print-root.thermal3 .name-below { font-size: 9pt !important; line-height: 1.35; margin: 1px 0 2px 1px; white-space: normal; overflow-wrap: anywhere; }
 
           /* ---- Items table ---- */
           .print-root.thermal3 .print-table {

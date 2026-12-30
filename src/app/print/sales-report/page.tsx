@@ -103,6 +103,10 @@ function PrintPageContent() {
     netAmount,
     dateRange,
   } = data;
+  /** Payments received within the report's dates (customer report with balance only). */
+  const receivedPayments: { date: string; mode: string; amount: number }[] = data.receivedPayments || [];
+  const totalReceived: number = data.totalReceived || 0;
+  const showReceived = mode === 'CUSTOMER' && !printWithoutPrevBal && receivedPayments.length > 0;
   const productName = data.productName;
   const customerName = data.customerName;
 
@@ -289,16 +293,14 @@ function PrintPageContent() {
       {mode === 'PRODUCT' ? 'Product Report' : mode === 'CUSTOMER_PRODUCT' ? 'Customer Product Report' : 'Sales Report'}
   </h2>
 
-            <div className="grid grid-cols-2 gap-4 mb-1 text-sm">
-                <div></div>
-                <div className="text-right">
-                    {dateRange.from && (
-                         <p><span className="font-semibold">From:</span> <strong>{format(new Date(dateRange.from), 'dd-MM-yyyy')}</strong></p>
-                    )}
-                    {dateRange.to && (
-                         <p><span className="font-semibold">To:</span> <strong>{format(new Date(dateRange.to), 'dd-MM-yyyy')}</strong></p>
-                    )}
-                </div>
+            {/* From and To on one line. */}
+            <div className="date-range mb-1 text-sm" style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', whiteSpace: 'nowrap' }}>
+                {dateRange.from && (
+                     <p><span className="font-semibold">From:</span> <strong>{format(new Date(dateRange.from), 'dd-MM-yyyy')}</strong></p>
+                )}
+                {dateRange.to && (
+                     <p><span className="font-semibold">To:</span> <strong>{format(new Date(dateRange.to), 'dd-MM-yyyy')}</strong></p>
+                )}
             </div>
             
             <div className="text-sm">
@@ -385,17 +387,34 @@ function PrintPageContent() {
                     </span>
                 </div>
                 <div className="hr-line my-1"></div>
-                <div className="flex justify-end mt-1">
+                <div className={`flex justify-end mt-1${showReceived ? ' has-received' : ''}`}>
+                    {showReceived && (
+                        <div className="received-box">
+                            {receivedPayments.map((p, i) => (
+                                <div key={i} className="rcv-line">
+                                    <span className="rcv-date">{format(new Date(p.date), 'dd/MM')}</span> - {Math.round(p.amount)}
+                                </div>
+                            ))}
+                            <div className="rcv-line rcv-total">{Math.round(totalReceived)}</div>
+                        </div>
+                    )}
                     <table className="summary-table">
                         <tbody>
                             {mode === 'CUSTOMER' ? (
                                 !printWithoutPrevBal ? (
                                     <>
                                         <tr>
-                                            <td className="summary-label">PREVIOUS BALANCE</td>
+                                            <td className="summary-label">OLD BLS</td>
                                             <td className="summary-colon">:</td>
                                             <td className="summary-value font-mono">{Math.round(previousBalance)}</td>
                                         </tr>
+                                        {totalReceived !== 0 && (
+                                            <tr>
+                                                <td className="summary-label">RECEIVED</td>
+                                                <td className="summary-colon">:</td>
+                                                <td className="summary-value font-mono">{Math.round(totalReceived)}</td>
+                                            </tr>
+                                        )}
                                         <tr className="summary-divider-row summary-final-balance">
                                             <td className="summary-label">NETT AMT</td>
                                             <td className="summary-colon">:</td>
@@ -524,18 +543,15 @@ function PrintPageContent() {
           /* No date column: the item name gets the width (whole words wrap,
              letters never split unless a single word is wider than the column). */
           .print-root.rcpt .col-itemname {
-            width: 47%; font-size: 8pt !important; white-space: normal !important;
+            width: 46%; font-size: 8pt !important; white-space: normal !important;
             word-break: normal !important; overflow-wrap: break-word; padding-right: 2px !important;
           }
           .print-root.rcpt .col-qty    { width: 20%; white-space: nowrap !important; text-align: right !important; }
-          .print-root.rcpt .col-rate   { width: 14%; padding-left: 2px !important; }
-          .print-root.rcpt .col-amount { width: 19%; padding-left: 2px !important; }
-          /* 3-inch (Print 3'): the Main Billing 3-inch column widths, and the
-             total line may wrap so nothing is squeezed on the narrow roll. */
-          .print-root.rcpt:not(.four-inch) .col-itemname { width: 41.07%; }
-          .print-root.rcpt:not(.four-inch) .col-qty      { width: 21.43%; }
-          .print-root.rcpt:not(.four-inch) .col-rate     { width: 16.07%; }
-          .print-root.rcpt:not(.four-inch) .col-amount   { width: 21.43%; }
+          .print-root.rcpt .col-rate   { width: 13%; padding-left: 2px !important; }
+          .print-root.rcpt .col-amount { width: 21%; padding-left: 2px !important; }
+          /* 3-inch (Print 3'): same column widths as the 4-inch, so item names get
+             the room the Qty/Rate/Amount columns don't need (135.0KG, 123456
+             and the 'Amount' heading still fit); the total line may wrap on the narrow roll. */
           .print-root.rcpt:not(.four-inch) .totals-section > .flex:first-child { white-space: normal; }
           .print-root.rcpt:not(.four-inch) .totals-section > .flex:first-child > span:nth-child(2) { min-width: 0; }
           /* Day heading: bold, with a neat thin underline under the text only. */
@@ -546,6 +562,9 @@ function PrintPageContent() {
           }
           .print-root.rcpt .col-rate,
           .print-root.rcpt .col-amount { white-space: normal !important; overflow-wrap: anywhere; font-size: 9pt !important; }
+          /* Column headings never break inside a word ("Amount" on one line). */
+          .print-root.rcpt .print-table thead th.col-rate,
+          .print-root.rcpt .print-table thead th.col-amount { white-space: nowrap !important; overflow-wrap: normal; overflow: visible; }
           /* Customer Statement columns */
           .print-root.rcpt .col-date     { width: 34%; white-space: nowrap; }
           .print-root.rcpt .col-billed   { width: 33%; }
@@ -554,6 +573,20 @@ function PrintPageContent() {
           /* ---- Totals (as the bill's summary) ---- */
           .print-root.rcpt .totals-section,
           .print-root.rcpt .totals-section span { font-size: 9pt !important; font-weight: 700 !important; }
+          /* Received payments: small bordered box at the left, totals stay at the right. */
+          .print-root.rcpt .has-received { justify-content: space-between !important; align-items: flex-start; gap: 1.5mm; }
+          .print-root.rcpt .received-box {
+            flex: 0 0 auto; border: 1px solid #000; padding: 0.5mm 1mm;  /* never squeezed under the totals */
+            font-size: 8.5pt !important; font-weight: 700; line-height: 1.3;
+          }
+          .print-root.rcpt .received-box .rcv-line { white-space: nowrap; }
+          .print-root.rcpt .totals-section .received-box span.rcv-date { font-size: 7.5pt !important; }
+          /* Total of the received amounts, under a separator line. */
+          .print-root.rcpt .received-box .rcv-total { border-top: 1px solid #000; margin-top: 0.5mm; padding-top: 0.3mm; text-align: right; }
+          .print-root.rcpt .has-received .summary-table { flex: 0 1 auto; width: auto !important; min-width: 0; margin-left: auto; }
+          .print-root.rcpt .has-received .summary-label,
+          .print-root.rcpt .has-received .summary-colon { font-size: 8.5pt !important; }
+          .print-root.rcpt .has-received .summary-colon { width: 2mm; }
           .print-root.rcpt .totals-section { width: 100% !important; max-width: none !important; margin-top: 2px !important; }
           .print-root.rcpt .summary-table {
             width: 100%; max-width: 100%; table-layout: auto; border-collapse: collapse;

@@ -1948,6 +1948,14 @@ const updatePartyPayment = async (paymentId: string, data: { amount: number; not
     const totalPriorPaid = priorPayments.reduce((sum, p) => sum + p.amount, 0);
     const previousBalance = Number((initialOpeningBalance + totalPriorBilled - totalPriorPaid).toFixed(2));
 
+    // Payments received within the report's dates: shown on the report and taken off the Nett Amount.
+    const receivedPayments = allPayments
+      .filter((p) => isWithinInterval(getSafeDate(p.date), { start: fromDateStart, end: toDateEnd }))
+      .map((p) => ({ date: getSafeDate(p.date), mode: p.paymentMode || 'Cash', amount: Number(p.amount) || 0 }))
+      .filter((p) => p.amount !== 0)
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+    const totalReceived = Number(receivedPayments.reduce((s, p) => s + p.amount, 0).toFixed(2));
+
     const billsInRange = allBills.filter((b) =>
       isWithinInterval(getSafeDate(b.date), {
         start: fromDateStart,
@@ -1962,7 +1970,9 @@ const updatePartyPayment = async (paymentId: string, data: { amount: number; not
         totalQty: {},
         totalAmount: 0,
         previousBalance,
-        netAmount: previousBalance,
+        receivedPayments,
+        totalReceived,
+        netAmount: Number((previousBalance - totalReceived).toFixed(2)),
         dateRange,
       };
     }
@@ -2032,7 +2042,7 @@ const updatePartyPayment = async (paymentId: string, data: { amount: number; not
     });
     
     totalAmount = Number(totalAmount.toFixed(2));
-    const netAmount = Number((previousBalance + totalAmount).toFixed(2));
+    const netAmount = Number((previousBalance + totalAmount - totalReceived).toFixed(2));
 
     return {
       customer,
@@ -2040,6 +2050,8 @@ const updatePartyPayment = async (paymentId: string, data: { amount: number; not
       totalQty,
       totalAmount,
       previousBalance,
+      receivedPayments,
+      totalReceived,
       netAmount,
       dateRange,
     };

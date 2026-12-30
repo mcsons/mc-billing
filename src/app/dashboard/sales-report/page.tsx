@@ -349,6 +349,17 @@ export default function ReportsPage() {
                                 <span>Prev Balance:</span>
                                 <span>₹{formatINR(reportData.previousBalance)}</span>
                             </div>
+                            {(reportData.totalReceived || 0) !== 0 && (
+                                <div className="w-full max-w-[300px] flex justify-between font-medium">
+                                    <span>
+                                        Received:
+                                        <span className="block text-xs font-normal text-muted-foreground">
+                                            {(reportData.receivedPayments || []).map((p: any) => `${format(new Date(p.date), 'dd/MM')} - ${formatINR(p.amount)}`).join(', ')}
+                                        </span>
+                                    </span>
+                                    <span>- ₹{formatINR(reportData.totalReceived)}</span>
+                                </div>
+                            )}
                             <div className="w-full max-w-[300px] flex justify-between font-bold text-base border-t pt-2">
                                 <span>Net Amount:</span>
                                 <span>₹{formatINR(reportData.netAmount)}</span>
