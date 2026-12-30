@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import {
   Card,
@@ -43,7 +43,7 @@ import {
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Separator } from '@/components/ui/separator';
-import { Timestamp, onSnapshot, collection, query, where } from 'firebase/firestore';
+import { Timestamp, onSnapshot, collection, query, where, getDocs } from 'firebase/firestore';
 import { useFirestore } from '@/firebase';
 import { useAlertDialog } from '@/context/AlertDialogProvider';
 import {
@@ -94,11 +94,12 @@ export default function PartyBoxBillingPage() {
   const [vehicleNo, setVehicleNo] = useState('');
 
   const [isSaving, setIsSaving] = useState(false);
-  // UI only: used to portal dropdown menus to <body> so they are never clipped
-  // by the scrollable panels. Avoids an SSR/hydration mismatch.
-  const [isMounted, setIsMounted] = useState(false);
-  useEffect(() => { setIsMounted(true); }, []);
+  /** Phones: Description / driver / vehicle fields are folded away until opened. */
+  const [showDetails, setShowDetails] = useState(false);
   const [localEntries, setLocalEntries] = useState<any[]>([]);
+  /** Saved entries the user deleted in this screen. Only these are removed on save, so
+   *  entries added meanwhile by someone else (e.g. Empty Box Entry) are never lost. */
+  const removedEntryIdsRef = useRef<Set<string>>(new Set());
   const lastInitializedBillId = useRef<string | null>(null);
 
   const hasUnsavedChanges = useMemo(() => {
@@ -126,7 +127,12 @@ export default function PartyBoxBillingPage() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [hasUnsavedChanges]);
 
+  // ── Scoped entry listeners ────────────────────────────────────────────────
+  // Entries for the ACTIVE bill (current billing session).
+  // This replaces the old global partyBoxBillEntries to eliminate 50k+ reads/login.
   const [scopedActiveEntries, setScopedActiveEntries] = useState<any[]>([]);
+  // Track which bill ID the scoped snapshot is currently subscribed to,
+  // so we never seed localEntries with stale data from the previous bill.
   const scopedActiveBillIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -135,7 +141,7 @@ export default function PartyBoxBillingPage() {
       scopedActiveBillIdRef.current = null;
       return;
     }
-    scopedActiveBillIdRef.current = null;
+    scopedActiveBillIdRef.current = null; // mark as loading until snapshot arrives
     const q = query(collection(firestore, 'party_box_bill_entries'), where('partyBoxBillId', '==', activeBillId));
     const unsubscribe = onSnapshot(q, snap => {
       const entries = snap.docs.map(d => ({ ...d.data(), id: d.id }));
@@ -145,11 +151,16 @@ export default function PartyBoxBillingPage() {
     return () => { unsubscribe(); scopedActiveBillIdRef.current = null; };
   }, [activeBillId, firestore]);
 
+  // Seed localEntries ONLY when the scoped snapshot has delivered data
+  // for the CURRENT activeBillId. This prevents loading entries from the
+  // previous bill (the V3 race condition bug).
   useEffect(() => {
     if (activeBillId && activeBillId !== lastInitializedBillId.current) {
+      // Guard: only seed if the snapshot is confirmed for this exact bill
       if (scopedActiveBillIdRef.current !== activeBillId) return;
       if (partyBoxBills.length > 0) {
         setLocalEntries(scopedActiveEntries);
+        removedEntryIdsRef.current.clear();
         lastInitializedBillId.current = activeBillId;
       }
     } else if (!activeBillId && lastInitializedBillId.current !== null) {
@@ -174,6 +185,7 @@ export default function PartyBoxBillingPage() {
   const [isEntriesPanelOpen, setIsEntriesPanelOpen] = useState(false);
   const [manageEntriesBillId, setManageEntriesBillId] = useState<string | null>(null);
 
+  // Scoped listener for the historical entries panel (manage entries dialog).
   const [scopedManageEntries, setScopedManageEntries] = useState<any[]>([]);
   useEffect(() => {
     if (!manageEntriesBillId || !firestore) {
@@ -199,9 +211,38 @@ export default function PartyBoxBillingPage() {
   const [navDialog, setNavDialog] = useState<{ open: boolean; targetId: string }>({ open: false, targetId: '' });
 
   // Refs
-  const customerSelectRef = useRef<any>(null);
+  const partySelectRef = useRef<any>(null);
   const todaysFishBoxRef = useRef<HTMLInputElement>(null);
   const emptyBoxRef = useRef<HTMLInputElement>(null);
+
+  // Desktop: the billing card never scrolls. If its content (mostly the entries
+  // list) is taller than the space between the header and the pinned buttons,
+  // the content is scaled down just enough to fit; otherwise it stays at 100%.
+  const fitOuterRef = useRef<HTMLDivElement>(null);
+  const fitInnerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const outer = fitOuterRef.current, inner = fitInnerRef.current;
+    if (!outer || !inner) return;
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const fit = () => {
+      if (!desktop.matches) { inner.style.zoom = ''; return; }
+      const cur = parseFloat(inner.style.zoom || '1') || 1;
+      const avail = outer.getBoundingClientRect().height;
+      const natural = inner.getBoundingClientRect().height / cur;
+      if (!avail || !natural) return;
+      const want = Math.floor((avail / natural) * 1000) / 1000;
+      const next = Math.max(0.6, Math.min(1, want));
+      if (Math.abs(next - cur) > 0.004) inner.style.zoom = String(next);
+      // ponytail: past 60% text would be too small to read, so a very long
+      // entries list scrolls inside the card instead (buttons stay pinned).
+      outer.style.overflowY = want < 0.6 ? 'auto' : '';
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(outer); ro.observe(inner);
+    desktop.addEventListener('change', fit);
+    return () => { ro.disconnect(); desktop.removeEventListener('change', fit); };
+  }, []);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const driverMobileRef = useRef<HTMLInputElement>(null);
   const driverNameRef = useRef<HTMLInputElement>(null);
@@ -233,8 +274,31 @@ export default function PartyBoxBillingPage() {
     placeholder: (baseStyles: any) => ({ ...baseStyles, color: 'hsl(var(--muted-foreground))' }),
   };
 
-  const customerOptions = useMemo(() =>
-    parties.map((p) => ({ value: p.id, label: p.name })),
+  // History filter dropdown: compact list (smaller rows, one line per name,
+  // a bit wider than the box so full names fit, shorter list).
+  // Same dropdown as Main Billing's Customer selector: compact rows (8px 12px,
+  // 1.05rem), primary-coloured selection, list capped at ~3 rows (128px).
+  const mainBillingMenuStyles = {
+    ...reactSelectStyles,
+    option: (base: any, state: any) => ({
+      ...base,
+      padding: '8px 12px',
+      fontSize: '1.05rem',
+      backgroundColor: state.isSelected ? 'hsl(var(--primary))' : state.isFocused ? 'hsl(var(--primary) / 0.15)' : 'transparent',
+      color: state.isSelected ? 'hsl(var(--primary-foreground))' : 'hsl(var(--foreground))',
+      '&:active': { backgroundColor: 'hsl(var(--primary))' },
+    }),
+    menuList: (base: any) => ({ ...base, maxHeight: '128px', overflowY: 'auto' as const, WebkitOverflowScrolling: 'touch' }),
+  };
+  // Billing form: input boxes get a light (white in dark mode) outline so they stand out.
+  const FIELD_BORDER = 'hsl(var(--foreground) / 0.6)';
+  const formSelectStyles = {
+    ...mainBillingMenuStyles,
+    control: (base: any, state: any) => ({ ...reactSelectStyles.control(base, state), borderColor: state.isFocused ? 'hsl(var(--ring))' : FIELD_BORDER }),
+  };
+
+  const partyOptions = useMemo(() =>
+    parties.map((c) => ({ value: c.id, label: c.name })),
   [parties]);
 
   const handleDateKeyDown = (e: React.KeyboardEvent, currentDate: Date | undefined, setDateFn: (d: Date) => void) => {
@@ -290,7 +354,7 @@ export default function PartyBoxBillingPage() {
       }
       setTimeout(() => {
         setLoading(false);
-        if (todaysFishBoxRef.current) {
+        if (todaysFishBoxRef.current && window.matchMedia('(min-width: 1024px)').matches) {
           todaysFishBoxRef.current.focus();
           todaysFishBoxRef.current.select();
         }
@@ -300,7 +364,7 @@ export default function PartyBoxBillingPage() {
     }
   }, [billIdParam, getPartyBoxBill, setLoading]);
 
-  // Auto-fetch on Party/date change
+  // Auto-fetch on party/date change
   useEffect(() => {
     if (billIdParam) return; // Managed by param effect
     if (selectedPartyId && date) {
@@ -359,23 +423,37 @@ export default function PartyBoxBillingPage() {
     }
   };
 
+  /** Entries added or deleted on screen but not saved yet (these would be lost by
+   *  opening another bill). Only entries count, so plain browsing stays one tap
+   *  and the WhatsApp automation (which saves before moving on) is never stopped. */
+  const hasUnsavedEntries = () =>
+    localEntries.some(e => String(e.id).startsWith('temp-')) || removedEntryIdsRef.current.size > 0;
+
+  // Navigation buttons load immediately, unless unsaved entries would be lost.
+  const goToBillImmediate = (targetId: string) => {
+    if (isSaving) return; // Block navigation while a save is in progress
+    if (hasUnsavedEntries()) { setNavDialog({ open: true, targetId }); return; }
+    setLoading(true, 'Opening box bill...');
+    router.push(`/dashboard/party-box-billing?billId=${targetId}`);
+    setTimeout(() => setLoading(false), 500);
+  };
+
   const handlePrevBill = () => {
     if (currentBillIndex < sortedBills.length - 1 && currentBillIndex !== -1) {
-      goToBill(sortedBills[currentBillIndex + 1].id);
+      goToBillImmediate(sortedBills[currentBillIndex + 1].id);
     } else if (currentBillIndex === -1 && sortedBills.length > 0) {
-      goToBill(sortedBills[0].id);
+      goToBillImmediate(sortedBills[0].id);
     }
   };
 
   const handleNextBill = () => {
     if (currentBillIndex > 0) {
-      goToBill(sortedBills[currentBillIndex - 1].id);
+      goToBillImmediate(sortedBills[currentBillIndex - 1].id);
     } else if (currentBillIndex === 0) {
-      if (hasUnsavedChanges) {
-        setNavDialog({ open: true, targetId: 'new' });
-      } else {
-        router.push(`/dashboard/party-box-billing`);
-      }
+      // At the newest bill — pressing > goes to New Bill (asks only if entries are unsaved)
+      if (isSaving) return;
+      if (hasUnsavedEntries()) setNavDialog({ open: true, targetId: 'new' });
+      else router.push(`/dashboard/party-box-billing`);
     }
   };
 
@@ -386,7 +464,7 @@ export default function PartyBoxBillingPage() {
       return isSameDay(bDate, date);
     });
     if (billsOfDay.length > 0) {
-      goToBill(billsOfDay[billsOfDay.length - 1].id);
+      goToBillImmediate(billsOfDay[billsOfDay.length - 1].id);
     }
   };
 
@@ -397,7 +475,7 @@ export default function PartyBoxBillingPage() {
       return isSameDay(bDate, date);
     });
     if (billsOfDay.length > 0) {
-      goToBill(billsOfDay[0].id);
+      goToBillImmediate(billsOfDay[0].id);
     }
   };
 
@@ -427,8 +505,7 @@ export default function PartyBoxBillingPage() {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [handlePrevBill, handleNextBill, goToFirstBillOfDay, goToLastBillOfDay]);
 
-  // Note: hasAutoHealed block removed — it required global partyBoxBillEntries which
-  // is no longer loaded globally (to prevent 50k+ reads/minute at login).
+
 
   // History filtering
   useEffect(() => {
@@ -463,6 +540,23 @@ export default function PartyBoxBillingPage() {
     setFilteredHistoryBills(results);
   }, [partyBoxBills, historySelectedParty, historyDate]);
 
+  // Desktop: when the open bill changes (< > << >> or double-click), smoothly scroll
+  // the History list so that bill's row sits in the middle of the list.
+  const historyScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = historyScrollRef.current;
+    if (!activeBillId || !box || !window.matchMedia('(min-width: 1024px)').matches) return;
+    const t = setTimeout(() => {
+      const row = box.querySelector<HTMLElement>(`[data-bill-id="${activeBillId}"]`);
+      if (!row) return;
+      const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+      const scale = b.height / (box.offsetHeight || b.height) || 1; // page zoom
+      const target = box.scrollTop + (r.top - b.top + r.height / 2 - b.height / 2) / scale;
+      box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+    }, 50);
+    return () => clearTimeout(t);
+  }, [activeBillId]); // only when a different bill is opened, not on every list refresh
+
   const handleNewBillConfirmed = () => {
     router.replace('/dashboard/party-box-billing');
     setselectedPartyId('');
@@ -475,8 +569,9 @@ export default function PartyBoxBillingPage() {
     setVehicleNo('');
     setActiveBillId(null);
     setLocalEntries([]);
+    removedEntryIdsRef.current.clear();
     lastInitializedBillId.current = null;
-    setTimeout(() => customerSelectRef.current?.focus(), 100);
+    setTimeout(() => partySelectRef.current?.focus(), 100);
   };
 
   const handleNewBill = () => {
@@ -505,12 +600,14 @@ export default function PartyBoxBillingPage() {
 
   const manageEntries = useMemo(() => {
     if (!manageEntriesBillId) return [];
+    const billExists = partyBoxBills.some(b => b.id === manageEntriesBillId);
+    if (!billExists) return [];
     return [...scopedManageEntries].sort((a, b) => {
       const dateA = a.entryDate?.toDate ? a.entryDate.toDate() : new Date(a.entryDate);
       const dateB = b.entryDate?.toDate ? b.entryDate.toDate() : new Date(b.entryDate);
       return dateA.getTime() - dateB.getTime();
     });
-  }, [scopedManageEntries, manageEntriesBillId]);
+  }, [scopedManageEntries, manageEntriesBillId, partyBoxBills]);
 
   const activeTotalAdded = activeBillEntries.reduce((sum, e) => e.boxesAdded > 0 ? sum + e.boxesAdded : sum, 0);
   const activeTotalEmptyAdded = activeBillEntries.reduce((sum, e) => sum + (e.emptyBoxesAdded || 0), 0);
@@ -525,6 +622,8 @@ export default function PartyBoxBillingPage() {
   }, [activeBillEntries]);
 
   const computedEmptyBoxes = useMemo(() => {
+    // Exclude isManualEmpty entries — their value is tracked via the manualEmptyBox
+    // state input to avoid double-counting in: eb = entryEmptyBoxTotal + manualEmpty.
     return activeBillEntries
       .filter(e => !e.isManualEmpty)
       .reduce((sum, e) => sum + (e.emptyBoxesAdded || 0), 0);
@@ -547,17 +646,17 @@ export default function PartyBoxBillingPage() {
 
   const commitBillData = async () => {
     if (!selectedPartyId || !date) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Please select a Party and date.' });
+      toast({ variant: 'destructive', title: 'Error', description: 'Please select a party and date.' });
       return null;
     }
-    const Party = parties.find(c => c.id === selectedPartyId);
+    const party = parties.find(c => c.id === selectedPartyId);
     
     const currentTb = pb + tf;
     const currentBb = currentTb - eb;
 
     const payload = {
       partyId: selectedPartyId,
-      partyName: Party ? Party.name : 'Unknown',
+      partyName: party ? party.name : 'Unknown',
       billDate: Timestamp.fromDate(date),
       prevBalanceBox: pb,
       todaysFishBox: tf,
@@ -580,14 +679,15 @@ export default function PartyBoxBillingPage() {
       const firestoreEntries = scopedActiveEntries.filter(e => e.partyBoxBillId === savedBill.id);
       
       for (const fe of firestoreEntries) {
-         if (fe.isManualEmpty) continue;
-         if (!localEntries.find(le => le.id === fe.id)) {
+        if (fe.isManualEmpty) continue;
+         if (removedEntryIdsRef.current.has(fe.id)) {
             await deletePartyBoxBillEntry(fe.id);
          }
       }
+      removedEntryIdsRef.current.clear();
       
       for (const le of localEntries) {
-         if (le.isManualEmpty) continue;
+        if (le.isManualEmpty) continue;
          if (le.id?.startsWith('temp-')) {
             await addPartyBoxBillEntry({
                partyBoxBillId: savedBill.id,
@@ -605,12 +705,16 @@ export default function PartyBoxBillingPage() {
       }
 
       // Manual Empty Box → persist as a visible entry so it appears in Today's Box Entries.
-      // Always delete the old manual entry then recreate, so editing the bill stays in sync.
+      // The existing entry is kept as it is (same user and time) unless the value changed;
+      // then only its value is updated. Share/Print saves therefore never re-stamp it.
       const existingManualEntry = firestoreEntries.find(e => e.isManualEmpty);
       if (existingManualEntry) {
-        await deletePartyBoxBillEntry(existingManualEntry.id);
-      }
-      if (manualEmpty > 0) {
+        if (manualEmpty <= 0) {
+          await deletePartyBoxBillEntry(existingManualEntry.id);
+        } else if ((existingManualEntry.emptyBoxesAdded || 0) !== manualEmpty) {
+          await updatePartyBoxBillEntry(existingManualEntry.id, 0, manualEmpty);
+        }
+      } else if (manualEmpty > 0) {
         await addPartyBoxBillEntry({
           partyBoxBillId: savedBill.id,
           partyId: selectedPartyId,
@@ -621,10 +725,40 @@ export default function PartyBoxBillingPage() {
         });
       }
 
+
+      // Read the saved entries back and make the bill totals match them.
+      // The totals above come from this screen's entry list; if that list was
+      // out of step with Firestore (another tab/device, a failed entry write,
+      // a partial snapshot), the bill and its entries drifted apart and the
+      // history showed different numbers from the bill. Entries are the truth.
+      let finalBill: any = savedBill;
+      if (firestore) {
+        const snap = await getDocs(query(collection(firestore, 'party_box_bill_entries'), where('partyBoxBillId', '==', savedBill.id)));
+        const saved = snap.docs.map(d => ({ ...d.data(), id: d.id })) as any[];
+        const realTf = saved.reduce((sum, e) => sum + (e.boxesAdded || 0), 0);
+        const realEntryEmpty = saved.filter(e => !e.isManualEmpty).reduce((sum, e) => sum + (e.emptyBoxesAdded || 0), 0);
+        const realEb = realEntryEmpty + manualEmpty;
+        if (realTf !== tf || realEb !== eb) {
+          const fix = {
+            ...payload,
+            todaysFishBox: realTf,
+            totalBox: pb + realTf,
+            emptyBox: realEb,
+            entryEmptyBoxTotal: realEntryEmpty,
+            finalEmptyBox: realEb,
+            balanceBox: pb + realTf - realEb,
+          };
+          finalBill = (await addOrUpdatePartyBoxBill(fix, savedBill.id)) || { ...savedBill, ...fix };
+        }
+        // Keep the open bill in step with what was saved (print/share keep it open).
+        setLocalEntries(saved);
+        lastInitializedBillId.current = savedBill.id;
+      }
+
       // Cascade balance to all subsequent bills for this party
       await recalculateFuturePartyBoxBalances(selectedPartyId);
       
-      return savedBill;
+      return finalBill;
     }
     return null;
   };
@@ -633,14 +767,13 @@ export default function PartyBoxBillingPage() {
     billingGuard.saveBillRef.current = async (): Promise<boolean> => {
       if (isSaving) return false;
       if (!selectedPartyId || !date) {
-        toast({ variant: 'destructive', title: 'Error', description: 'Please select a Party and date.' });
+        toast({ variant: 'destructive', title: 'Error', description: 'Please select a party and date.' });
         return false;
       }
       try {
         setIsSaving(true);
         setLoading(true, 'Saving bill...');
         const savedData = await commitBillData();
-        setLoading(false);
         if (savedData) {
           handleNewBillConfirmed();
           return true;
@@ -650,6 +783,7 @@ export default function PartyBoxBillingPage() {
         return false;
       } finally {
         setIsSaving(false);
+        setLoading(false);
       }
     };
     return () => { billingGuard.saveBillRef.current = null; };
@@ -659,24 +793,36 @@ export default function PartyBoxBillingPage() {
     if (isSaving) return;
     setIsSaving(true);
     setLoading(true, 'Saving Box Bill...');
+    let success = false;
     try {
       const savedBill = await commitBillData();
-      if (!savedBill) return;
-      toast({ title: 'Box Bill Saved Successfully' });
+      if (!savedBill) return; // finally will setLoading(false)
+      success = true;
+      // Form reset + navigation — loader stays visible throughout
       handleNewBillConfirmed();
+      toast({ title: 'Box Bill Saved Successfully' });
     } catch (err) {
       console.error(err);
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to save bill.' });
     } finally {
       setIsSaving(false);
-      setLoading(false);
+      if (!success) {
+        // Only hide loader immediately on failure/no-bill; on success wait for nav
+        setLoading(false);
+      } else {
+        // Give the router navigation and form reset enough time to render
+        // before dismissing the loader so the user never sees a flash of stale form
+        setTimeout(() => setLoading(false), 600);
+      }
     }
   };
 
   const handleSaveEntry = async () => {
-    if (!entryBoxes || isNaN(parseInt(entryBoxes))) return;
-    const boxes = parseInt(entryBoxes);
+    const boxes = parseInt(entryBoxes) || 0;
     const emptyBoxes = parseInt(entryEmptyBoxes) || 0;
+    // Allow save when at least one of: boxes > 0 OR emptyBoxes > 0
+    if (boxes === 0 && emptyBoxes === 0) return;
+
     const currentEditingEntryId = editingEntryId;
     
     setIsEntryDialogOpen(false);
@@ -717,18 +863,36 @@ export default function PartyBoxBillingPage() {
   // TF direct edit: only adds a local entry — no DB write until Save Bill
   const handleTfDirectEdit = () => {
     const parsed = parseInt(localTfText);
-    if (isNaN(parsed) || parsed === tf) {
+    // While an opened bill's entries are still loading, Today's Box shows a wrong
+    // total, so a change made then would add a wrong (e.g. -10) entry: ignore it.
+    const entriesLoading = !!activeBillId && lastInitializedBillId.current !== activeBillId;
+    if (isNaN(parsed) || parsed === tf || entriesLoading) {
       setLocalTfText(tf.toString());
       return;
     }
     const diff = parsed - tf;
-    const newEntry = {
+    const addEntry = () => setLocalEntries(prev => [...prev, {
       id: `temp-${Date.now()}`,
       entryDate: Timestamp.now(),
       boxesAdded: diff,
       createdBy: currentUser?.id || 'Unknown',
-    };
-    setLocalEntries(prev => [...prev, newEntry]);
+    }]);
+    if (diff > 0) { addEntry(); return; }
+    // A lower number would add a minus entry. That is usually a mistake (the number
+    // was replaced instead of using Enter to add an entry), so confirm it first.
+    setLocalTfText(tf.toString());
+    showAlertDialog({
+      title: 'Reduce Today\'s Box?',
+      description: `Today's Box will go from ${tf} to ${parsed}. This adds an entry of ${diff}.\n\nTo add boxes, press Enter in Today's Box instead.`,
+      confirmText: `Add ${diff} entry`,
+      cancelText: 'Cancel',
+      onConfirm: addEntry,
+    });
+  };
+
+  /** Number boxes: a mouse wheel / touchpad scroll must scroll the page, not change the value. */
+  const stopWheelChange = (e: React.WheelEvent<HTMLInputElement>) => {
+    if (document.activeElement === e.currentTarget) e.currentTarget.blur();
   };
 
   const handleDeleteEntry = (entryId: string, boxes: number, emptyBoxes: number, isHistorical: boolean = false) => {
@@ -737,6 +901,7 @@ export default function PartyBoxBillingPage() {
       description: 'Are you sure you want to delete this box entry?',
       onConfirm: async () => {
         if (!isHistorical) {
+          if (!String(entryId).startsWith('temp-')) removedEntryIdsRef.current.add(entryId);
           setLocalEntries(prev => {
             const entry = prev.find(e => e.id === entryId);
             if (entry?.isManualEmpty) setManualEmptyBox('');
@@ -748,7 +913,11 @@ export default function PartyBoxBillingPage() {
           if (bill) {
              const remainingEntries = scopedManageEntries.filter(e => e.partyBoxBillId === manageEntriesBillId && e.id !== entryId);
              const newTf = remainingEntries.reduce((sum, e) => sum + (e.boxesAdded || 0), 0);
-             const newEmpty = remainingEntries.reduce((sum, e) => sum + (e.emptyBoxesAdded || 0), 0);
+            // Preserve manualEmptyBox — only recalculate todaysFishBox from entries.
+             // Exclude isManualEmpty entries: their value is already in bill.manualEmptyBox.
+             const entryEmptyTotal = remainingEntries.filter(e => !e.isManualEmpty).reduce((sum, e) => sum + (e.emptyBoxesAdded || 0), 0);
+             const savedManualEmpty = bill.manualEmptyBox || 0;
+             const newEmpty = entryEmptyTotal + savedManualEmpty;
              const newTb = bill.prevBalanceBox + newTf;
              const newBb = newTb - newEmpty;
              const payload = { ...bill, todaysFishBox: newTf, emptyBox: newEmpty, totalBox: newTb, balanceBox: newBb };
@@ -769,10 +938,21 @@ export default function PartyBoxBillingPage() {
 
     showAlertDialog({
       title: 'Delete All Entries',
-      description: `This will permanently delete ALL box entries for this Party on this date.\n\nCustomer: ${bill.partyName}\nDate: ${bill.billDate ? format((bill.billDate as any).toDate ? (bill.billDate as any).toDate() : new Date(bill.billDate), 'dd MMM yyyy') : 'N/A'}\nTotal Entries: ${manageEntries.length}\n\nThis action cannot be undone.`,
+      description: `This will permanently delete ALL box entries for this party on this date.\n\nParty: ${bill.partyName}\nDate: ${bill.billDate ? format((bill.billDate as any).toDate ? (bill.billDate as any).toDate() : new Date(bill.billDate), 'dd MMM yyyy') : 'N/A'}\nTotal Entries: ${manageEntries.length}\n\nThis action cannot be undone.`,
       confirmText: 'Delete All',
       cancelText: 'Cancel',
       onConfirm: async () => {
+        const billId = manageEntriesBillId;
+        // With every entry gone the bill is empty, so it is removed instead of staying
+        // in the history as a 0 bill (deletePartyBoxBills also removes the entries and
+        // recalculates the later balances). Only Admin/Creator may delete bills.
+        if (currentUser?.role === 'ADMIN' || currentUser?.role === 'CREATOR') {
+          await deletePartyBoxBills([billId]);
+          setManageEntriesBillId(null);
+          if (activeBillId === billId) handleNewBillConfirmed();
+          toast({ title: 'Success', description: 'All entries deleted and the bill removed.' });
+          return;
+        }
         for (const entry of manageEntries) {
           await deletePartyBoxBillEntry(entry.id);
         }
@@ -791,11 +971,11 @@ export default function PartyBoxBillingPage() {
 
   const getBillPrintData = () => {
     if (!selectedPartyId || !date) return null;
-    const Party = parties.find(c => c.id === selectedPartyId);
+    const party = parties.find(c => c.id === selectedPartyId);
     return {
       id: activeBillId || 'New',
       partyId: selectedPartyId,
-      partyName: Party?.name || '',
+      partyName: party?.name || '',
       billDate: date,
       prevBalanceBox: parseInt(prevBalanceBox) || 0,
       todaysFishBox: tf,
@@ -921,10 +1101,10 @@ export default function PartyBoxBillingPage() {
     try {
       const savedBill = await commitBillData();
       if (savedBill) {
-        const Party = parties.find((c) => c.id === selectedPartyId);
+        const party = parties.find((c) => c.id === selectedPartyId);
         const phone = ''; // Parties do not have a phone number in the schema
         const billDate = savedBill.billDate?.toDate ? savedBill.billDate.toDate() : new Date(savedBill.billDate);
-        let message = `*M.C & SONS FISH COMPANY*\n*BOX BILL SUMMARY*\n\nBill No: ${savedBill.id}\nDate: ${format(billDate, 'dd-MM-yyyy')}\nCustomer: ${savedBill.partyName}\n\n`;
+        let message = `*M.C & SONS FISH COMPANY*\n*BOX BILL SUMMARY*\n\nBill No: ${savedBill.id}\nDate: ${format(billDate, 'dd-MM-yyyy')}\nParty: ${savedBill.partyName}\n\n`;
         message += `Prev Balance Box: ${savedBill.prevBalanceBox}\n`;
         message += `Today's Fish Box: ${savedBill.todaysFishBox}\n`;
         message += `Total Box: ${savedBill.totalBox}\n`;
@@ -933,6 +1113,7 @@ export default function PartyBoxBillingPage() {
         if (savedBill.description) message += `\nNote: ${savedBill.description}\n`;
         message += `\nThank you!`;
         window.open(phone ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}` : `https://wa.me/?text=${encodeURIComponent(message)}`, '_blank');
+        handleNewBillConfirmed();
       }
     } finally {
       setIsSaving(false);
@@ -946,19 +1127,19 @@ export default function PartyBoxBillingPage() {
       title: 'Delete Box Bills?',
       description: `Are you sure you want to delete ${selectedBills.size} bill(s)?`,
       onConfirm: async () => {
-        await deletePartyBoxBills(Array.from(selectedBills));
+        const ids = Array.from(selectedBills);
+        await deletePartyBoxBills(ids);
         setSelectedBills(new Set());
+        if (activeBillId && ids.includes(activeBillId)) handleNewBillConfirmed();
         toast({ title: 'Deleted', description: 'Box bills deleted successfully.' });
       }
     });
   };
 
   const handleEditBill = async (billId: string) => {
+    if (searchParams.get('billId') === billId) return;
+    if (hasUnsavedEntries()) { setNavDialog({ open: true, targetId: billId }); return; }
     setLoading(true, 'Loading Box Bill...');
-    if (searchParams.get('billId') === billId) {
-        setTimeout(() => setLoading(false), 300);
-        return;
-    }
     await new Promise(resolve => setTimeout(resolve, 50));
     router.push(`/dashboard/party-box-billing?billId=${billId}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -966,17 +1147,17 @@ export default function PartyBoxBillingPage() {
 
 
   return (
-    <div className="flex flex-col gap-4 pb-2 w-full max-w-full overflow-x-hidden lg:h-[calc(100vh-80px)] lg:overflow-hidden">
+    <div className="box-billing-root flex flex-col gap-4 pb-2 w-full max-w-full overflow-x-clip lg:pb-0 lg:overflow-hidden">
       <div className="grid items-start gap-4 lg:grid-cols-2 lg:gap-8 lg:h-full lg:overflow-hidden">
         {/* Left Side: Operations */}
-        <div className="flex flex-col section-box w-full min-w-0 lg:h-full lg:overflow-y-auto custom-scrollbar">
-          <Card className="flex flex-col border-none shadow-none bg-transparent lg:h-full">
-            <CardHeader className="flex flex-col items-start gap-4 sm:flex-row sm:items-start sm:justify-between pb-2">
+        <div className="flex flex-col section-box w-full min-w-0 lg:h-full lg:overflow-hidden lg:!py-2">
+          <Card className="flex flex-col border-none shadow-none bg-transparent [&_input:not([readonly])]:border-foreground/60 [&_textarea]:border-foreground/60 lg:h-full lg:min-h-0 2xl:text-[17px] 2xl:[&_label]:text-[17px] 2xl:[&_input]:text-lg 2xl:[&_input]:h-12 2xl:[&_textarea]:text-lg 2xl:[&_textarea]:h-12 2xl:[&_td]:text-base 2xl:[&_th]:text-[15px]">
+            <CardHeader className="flex flex-col items-start gap-4 sm:flex-row sm:items-start sm:justify-between pb-2 lg:items-end lg:px-4 lg:pt-2 lg:pb-1">
               <div className="min-w-0">
-                <CardTitle className="font-headline break-words text-lg sm:text-xl">{activeBillId ? `Editing Box Bill ${activeBillId}` : 'Box Billing'}</CardTitle>
-                <CardDescription>Manage Party box transactions.</CardDescription>
+                <CardTitle className="font-headline break-words text-lg sm:text-xl 2xl:text-2xl">{activeBillId ? `Editing Box Bill ${activeBillId}` : 'Box Billing'}</CardTitle>
+                <CardDescription className="lg:hidden 2xl:block 2xl:text-base">Manage party box transactions.</CardDescription>
               </div>
-              <div className="flex flex-col items-stretch gap-3 w-full sm:w-auto sm:items-end">
+              <div className="flex flex-col items-stretch gap-3 w-full sm:w-auto sm:items-end lg:flex-row lg:items-end 2xl:[&_button]:text-base 2xl:[&_button]:h-12">
                 <div className="grid gap-2 w-full sm:w-[200px]">
                   <Label>Date</Label>
                   <Popover>
@@ -994,51 +1175,60 @@ export default function PartyBoxBillingPage() {
                     </PopoverContent>
                   </Popover>
                 </div>
-                <Button variant="outline" size="sm" onClick={handleNewBill} className="w-full h-[44px] sm:w-[200px]">
-                  <FilePlus className="mr-2 h-4 w-4" /> New Bill
-                </Button>
+                <div className="flex w-full gap-2 sm:w-auto">
+                  <Button variant="outline" size="sm" onClick={handleNewBill} className="flex-1 h-[44px] sm:w-[200px] sm:flex-none lg:w-[150px]">
+                    <FilePlus className="mr-2 h-4 w-4" /> New Bill
+                  </Button>
+                  {/* Phones: the history is below the whole form — jump straight to it. */}
+                  <Button variant="outline" size="sm" tabIndex={-1} onClick={() => document.getElementById('box-history')?.scrollIntoView({ behavior: 'smooth' })} className="flex-1 h-[44px] lg:hidden">
+                    <ChevronDown className="mr-2 h-4 w-4" /> History
+                  </Button>
+                </div>
               </div>
             </CardHeader>
-            <CardContent className="p-4 md:p-6 grid gap-4 flex-1">
-              <div className="grid gap-2">
+            <CardContent ref={fitOuterRef} className="p-4 md:p-6 grid gap-4 flex-1 lg:block lg:min-h-0 lg:overflow-hidden lg:px-4 lg:py-0">
+            <div ref={fitInnerRef} className="contents lg:flex lg:flex-col lg:gap-3 lg:py-2">
+              <div className="grid gap-2 lg:relative">
                 <Label>Party</Label>
+                <div className="hidden lg:block lg:absolute lg:right-0 lg:top-0 italic text-sm text-muted-foreground font-semibold leading-none">
+                  Opening Balance: {selectedPartyId ? (partyOpeningBoxBalances[selectedPartyId] || 0) : 0}
+                </div>
                 <ReactSelect
-                  ref={customerSelectRef}
+                  ref={partySelectRef}
                   instanceId="box-billing-party-select"
-                  placeholder="Search Party..."
+                  placeholder="Search party..."
                   isClearable
                   autoFocus
                   tabSelectsValue={true}
-                  options={customerOptions}
-                  value={customerOptions.find((o) => o.value === selectedPartyId) || null}
+                  options={partyOptions}
+                  value={partyOptions.find((o) => o.value === selectedPartyId) || null}
                   onChange={(option) => {
                     setselectedPartyId(option ? option.value : '');
                     if (option) setTimeout(() => document.getElementById('todays-fish-box-input')?.focus(), 100);
                   }}
-                  styles={reactSelectStyles}
-                  menuPortalTarget={isMounted ? document.body : null}
-                  menuPosition="fixed"
+                  styles={formSelectStyles}
                 />
               </div>
 
-              <div className="italic text-sm text-muted-foreground font-semibold mt-1">
+              <div className="italic text-sm text-muted-foreground font-semibold mt-1 lg:hidden">
                 Opening Balance: {selectedPartyId ? (partyOpeningBoxBalances[selectedPartyId] || 0) : 0}
               </div>
 
-              <Separator className="my-2" />
+              <Separator className="my-2 lg:hidden" />
 
               <div className="flex flex-col gap-3">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:gap-3">
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-3">
+                  <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Prev Balance Box">Prev Balance</Label>
-                    <Input type="number" value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
+                    <Input type="number" onWheel={stopWheelChange} value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
-                    <Label className="text-xs sm:text-sm truncate" title="Today's Box">Today's Box</Label>
+                  <div className="grid gap-1.5 min-w-0 content-start">
+                    <Label className="text-xs sm:text-sm truncate" title="Today's Fish Box">Today's Box</Label>
                     <Input
                       id="todays-fish-box-input"
                       ref={todaysFishBoxRef}
-                      type="number"
+                      inputMode="numeric"
+                      type="number" onWheel={stopWheelChange}
                       value={localTfText}
                       onChange={(e) => setLocalTfText(e.target.value)}
                       onBlur={handleTfDirectEdit}
@@ -1052,25 +1242,33 @@ export default function PartyBoxBillingPage() {
                           setIsEntryDialogOpen(true);
                         } else if (e.key === 'Tab') {
                           e.preventDefault();
-                          handleTfDirectEdit();
+                          // Moving focus blurs this box, and onBlur records the change (once).
                           emptyBoxRef.current?.focus();
                         }
                       }}
                       className="font-bold h-11 px-3 lg:h-10"
                       disabled={!selectedPartyId || !date}
                     />
-                    {selectedPartyId && localTfText !== '' && (
-                      <span className="text-[10px] text-muted-foreground italic pl-1 leading-none mt-1">Press Enter to Add an Entry</span>
-                    )}
+                    {/* Phones: phone keyboards often show Done/Go instead of Enter. */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      tabIndex={-1}
+                      disabled={!selectedPartyId || !date}
+                      onClick={() => { setEntryBoxes(''); setEntryEmptyBoxes(''); setEditingEntryId(null); setIsEntryDialogOpen(true); }}
+                      className="h-10 w-full border-primary text-primary font-semibold lg:hidden"
+                    >
+                      <Plus className="mr-1 h-4 w-4" /> Add Entry
+                    </Button>
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                  <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Total Box">Total Box</Label>
                     <Input readOnly value={tb} className="bg-muted font-bold h-11 lg:h-10" tabIndex={-1} />
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
-                    <Label className="text-xs sm:text-sm truncate" title="Empty Box">Empty Box</Label>
+                  <div className="grid gap-1.5 min-w-0 content-start lg:relative">
+                  <Label className="text-xs sm:text-sm truncate" title="Empty Box">Empty Box</Label>
                     <Input 
-                      type="number" 
+                      type="number" onWheel={stopWheelChange} 
                       ref={emptyBoxRef} 
                       value={manualEmptyBox} 
                       onChange={e => setManualEmptyBox(e.target.value)}
@@ -1078,27 +1276,41 @@ export default function PartyBoxBillingPage() {
                       className="h-11 lg:h-10"
                     />
                     {entryEmptyBoxTotal > 0 && (
-                      <span className="text-[13px] font-bold italic text-muted-foreground pl-1 leading-none mt-1">
-                        +{entryEmptyBoxTotal} from entries
+                      <span title={`+${entryEmptyBoxTotal} from entries`} className="text-[13px] font-bold italic text-muted-foreground pl-1 leading-none mt-1 lg:absolute lg:right-2 lg:bottom-0 lg:mt-0 lg:pl-0 lg:h-10 2xl:h-12 lg:flex lg:items-center lg:pointer-events-none lg:text-orange-500 lg:not-italic">
+                        +{entryEmptyBoxTotal}<span className="lg:hidden">&nbsp;from entries</span>
                       </span>
                     )}
                   </div>
-                  <div className="col-span-2 grid gap-1.5 min-w-0 sm:col-span-1 lg:flex-1 lg:min-w-[110px] lg:max-w-[160px]">
+                  <div className="col-span-2 grid gap-1.5 min-w-0 sm:col-span-1 lg:content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Balance Box">Balance Box</Label>
                     <Input readOnly value={bb} className="bg-muted font-bold text-primary h-11 text-base lg:h-10 lg:text-sm" tabIndex={-1} />
                   </div>
                 </div>
-                <div className="flex justify-center sm:justify-start w-full mt-1">
-                  <Button variant="outline" onClick={handleSharePDF} disabled={!selectedPartyId || isSavingAndPrinting} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 px-6 sm:w-auto">
-                    <Share className="mr-2 h-4 w-4" /> {isSavingAndPrinting ? 'Preparing PDF...' : 'Share (PDF)'}
-                  </Button>
-                </div>
               </div>
 
-              <Separator className="my-2" />
+              <Separator className="my-2 lg:hidden" />
 
-              <div className="grid gap-4">
-                <div className="grid gap-2">
+              {/* Phones: rarely used fields folded away (always shown on computers). */}
+              <Button
+                type="button"
+                variant="outline"
+                tabIndex={-1}
+                onClick={() => setShowDetails(v => !v)}
+                aria-expanded={showDetails}
+                className="h-11 w-full justify-between lg:hidden"
+              >
+                <span>
+                  More details
+                  {[description, driverMobile, driverName, vehicleNo].filter(Boolean).length > 0 && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">
+                      ({[description, driverMobile, driverName, vehicleNo].filter(Boolean).length} filled)
+                    </span>
+                  )}
+                </span>
+                {showDetails ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              </Button>
+              <div className={cn('gap-4 lg:grid lg:grid-cols-4 lg:gap-3', showDetails ? 'grid' : 'hidden')}>
+                <div className="grid gap-2 lg:content-start">
                   <Label>Description</Label>
                   <textarea
                     ref={descriptionRef}
@@ -1110,10 +1322,10 @@ export default function PartyBoxBillingPage() {
                         driverMobileRef.current?.focus();
                       }
                     }}
-                    className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    className="flex min-h-[80px] lg:min-h-0 lg:h-10 lg:resize-none w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 lg:col-span-3 lg:gap-3">
                   <div className="grid gap-2">
                     <Label>Driver Mobile No</Label>
                     <Input ref={driverMobileRef} value={driverMobile} onChange={e => setDriverMobile(e.target.value)} onKeyDown={e => handleKeyDown(e, driverNameRef)} className="h-11 sm:h-10" />
@@ -1131,9 +1343,9 @@ export default function PartyBoxBillingPage() {
 
               {/* Entries Panel - visible even before save (shows local entries) */}
               {(activeBillId || localEntries.length > 0) && (
-                <div className="mt-4 border rounded-md overflow-hidden">
+                <div className="mt-4 border rounded-md overflow-hidden lg:mt-0 lg:shrink-0">
                   <div 
-                    className="flex justify-between items-center p-3 bg-muted/50 cursor-pointer hover:bg-muted"
+                    className="flex justify-between items-center p-3 bg-muted/50 cursor-pointer hover:bg-muted lg:py-2 lg:shrink-0"
                     onClick={() => setIsEntriesPanelOpen(!isEntriesPanelOpen)}
                     tabIndex={-1}
                   >
@@ -1225,15 +1437,15 @@ export default function PartyBoxBillingPage() {
                             const creator = users.find(u => u.id === entry.createdBy);
                             return (
                               <TableRow key={entry.id}>
-                                <TableCell className="py-2 px-2">{format(eDate, 'hh:mm a')}</TableCell>
-                                <TableCell className="py-2 px-2">{creator?.username || entry.createdBy}</TableCell>
-                                <TableCell className="py-2 px-2 text-right font-bold text-green-600">
+                                <TableCell className="py-2 lg:py-1 px-2">{format(eDate, 'hh:mm a')}</TableCell>
+                                <TableCell className="py-2 lg:py-1 px-2">{creator?.username || entry.createdBy}</TableCell>
+                                <TableCell className="py-2 lg:py-1 px-2 text-right font-bold text-green-600">
                                   {(entry.boxesAdded && entry.boxesAdded !== 0) ? entry.boxesAdded : '-'}
                                 </TableCell>
-                                <TableCell className="py-2 px-2 text-right font-bold text-orange-500">
+                                <TableCell className="py-2 lg:py-1 px-2 text-right font-bold text-orange-500">
                                   {entry.emptyBoxesAdded ? entry.emptyBoxesAdded : '-'}
                                 </TableCell>
-                                <TableCell className="py-2 px-2 text-right">
+                                <TableCell className="py-2 lg:py-1 px-2 text-right">
                                   <div className="flex justify-end gap-1">
                                      {/* Creator/Admin can edit any entry regardless of who created it. */}
                                     <Button tabIndex={-1} variant="ghost" size="icon" className="h-6 w-6" onClick={(e) => {
@@ -1261,19 +1473,19 @@ export default function PartyBoxBillingPage() {
                           {/* Virtual pending row for the manual empty box — shown before Save */}
                           {manualEmpty > 0 && !localEntries.some(e => e.isManualEmpty) && (
                             <TableRow className="bg-amber-50 dark:bg-amber-950/20">
-                              <TableCell className="py-2 px-2 text-xs text-amber-600 italic">Pending</TableCell>
-                              <TableCell className="py-2 px-2 text-xs text-amber-600 italic">—</TableCell>
-                              <TableCell className="py-2 px-2 text-right text-amber-600 italic">—</TableCell>
-                              <TableCell className="py-2 px-2 text-right font-bold text-orange-500">
+                              <TableCell className="py-2 lg:py-1 px-2 text-xs text-amber-600 italic">Pending</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-xs text-amber-600 italic">—</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-right text-amber-600 italic">—</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-right font-bold text-orange-500">
                                 {manualEmpty}
                               </TableCell>
-                              <TableCell className="py-2 px-2 text-right text-xs text-amber-600 italic">Not saved</TableCell>
+                              <TableCell className="py-2 lg:py-1 px-2 text-right text-xs text-amber-600 italic">Not saved</TableCell>
                             </TableRow>
                           )}
                           <TableRow className="bg-muted/50 border-t-2">
-                            <TableCell colSpan={2} className="py-2 px-2 font-bold text-right">Total Added</TableCell>
-                            <TableCell className="py-2 px-2 font-bold text-right text-green-600 text-base">{activeTotalAdded}</TableCell>
-                            <TableCell className="py-2 px-2 font-bold text-right text-orange-500 text-base">
+                            <TableCell colSpan={2} className="py-2 lg:py-1 px-2 font-bold text-right">Total Added</TableCell>
+                            <TableCell className="py-2 lg:py-1 px-2 font-bold text-right text-green-600 text-base">{activeTotalAdded}</TableCell>
+                            <TableCell className="py-2 lg:py-1 px-2 font-bold text-right text-orange-500 text-base">
                               {activeTotalEmptyAdded + ((!localEntries.some(e => e.isManualEmpty) && manualEmpty > 0) ? manualEmpty : 0)}
                             </TableCell>
                             <TableCell></TableCell>
@@ -1285,26 +1497,33 @@ export default function PartyBoxBillingPage() {
                   )}
                 </div>
               )}
+            </div>
             </CardContent>
             
-            <CardFooter className="flex flex-col items-stretch gap-2 border-t pt-4 sm:items-end">
-              <div className="flex flex-col gap-2 w-full sm:flex-row sm:flex-wrap sm:justify-end">
+            {/* Phones: Save Bill stays pinned to the bottom of the screen while the form is on screen. */}
+            <div className="sticky bottom-0 z-20 border-t bg-card/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+              <Button size="lg" className="btn-save w-full min-h-[48px] text-base" onClick={handleSaveBill} disabled={!selectedPartyId || isSaving}>
+                <Save className="mr-2 h-5 w-5" /> {isSaving ? "Saving..." : "Save Bill"}
+              </Button>
+            </div>
+            <CardFooter className="flex flex-col items-stretch gap-2 border-t pt-4 sm:items-end lg:shrink-0 lg:mt-auto lg:px-4 lg:pt-3 lg:pb-2">
+            <div className="flex flex-col gap-2 w-full sm:flex-row sm:flex-wrap sm:justify-end lg:flex-nowrap lg:[&>button]:flex-1 lg:[&>button]:min-w-0 lg:[&>button]:px-2 2xl:[&_button]:text-base 2xl:[&_button]:h-12">
                 {/* Navigation arrows: own row on mobile, inline from sm up */}
                 <div className="flex items-center justify-between gap-2 sm:contents">
-                  <Button variant="outline" className="nav-btn nav-btn-mobile" onClick={goToFirstBillOfDay} disabled={sortedBills.length === 0} tabIndex={-1}>{"<<"}</Button>
+                  <Button variant="outline" className="nav-btn nav-btn-mobile" onClick={goToFirstBillOfDay} disabled={sortedBills.length === 0 || isSaving} tabIndex={-1}>{"<<"}</Button>
 
-                  <Button variant="outline" className="nav-btn nav-btn-mobile" onClick={handlePrevBill} disabled={sortedBills.length === 0 || currentBillIndex >= sortedBills.length - 1} tabIndex={-1}>{"<"}</Button>
+                  <Button variant="outline" className="nav-btn nav-btn-mobile" onClick={handlePrevBill} disabled={sortedBills.length === 0 || currentBillIndex >= sortedBills.length - 1 || isSaving} tabIndex={-1}>{"<"}</Button>
 
-                  <Button variant="outline" className="nav-btn nav-btn-mobile order-last" onClick={handleNextBill} disabled={currentBillIndex === -1} tabIndex={-1}>{">"}</Button>
+                  <Button variant="outline" className="nav-btn nav-btn-mobile order-last" onClick={handleNextBill} disabled={currentBillIndex === -1 || isSaving} tabIndex={-1}>{">"}</Button>
 
-                  <Button variant="outline" className="nav-btn nav-btn-mobile order-last" onClick={goToLastBillOfDay} disabled={sortedBills.length === 0} tabIndex={-1}>{">>"}</Button>
+                  <Button variant="outline" className="nav-btn nav-btn-mobile order-last" onClick={goToLastBillOfDay} disabled={sortedBills.length === 0 || isSaving} tabIndex={-1}>{">>"}</Button>
                 </div>
 
-                <Button ref={saveBtnRef} size="lg" className="btn-save w-full min-h-[44px] sm:w-auto sm:flex-none" onClick={handleSaveBill} disabled={!selectedPartyId || isSaving}>
+                <Button ref={saveBtnRef} size="lg" className="btn-save w-full min-h-[44px] max-lg:hidden sm:w-auto sm:flex-none" onClick={handleSaveBill} disabled={!selectedPartyId || isSaving}>
                   <Save className="mr-2 h-4 w-4" /> {isSaving ? "Saving..." : "Save Bill"}
                 </Button>
 
-                <Button ref={shareBtnRef} variant="outline" onClick={handleSharePDF} disabled={!selectedPartyId || isSavingAndPrinting} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 sm:w-auto sm:order-3">
+                <Button ref={shareBtnRef} variant="outline" onClick={handleSharePDF} disabled={!selectedPartyId || isSavingAndPrinting || isSaving} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 hover:text-green-800 dark:text-green-400 dark:hover:bg-green-600 dark:hover:text-white sm:w-auto sm:order-3">
                   <Share className="mr-2 h-4 w-4" /> {isSavingAndPrinting ? 'Preparing PDF...' : 'Share (PDF)'}
                 </Button>
 
@@ -1316,11 +1535,11 @@ export default function PartyBoxBillingPage() {
 
         {/* Right Side: History Section */}
         <div className="flex flex-col w-full min-w-0 lg:h-full lg:overflow-hidden">
-          <Card className="section-box flex flex-col lg:h-full lg:overflow-hidden">
+          <Card id="box-history" className="section-box flex flex-col scroll-mt-4 lg:h-full lg:overflow-hidden">
             <CardHeader className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between pb-2">
               <div>
-                <CardTitle className="font-headline text-lg sm:text-xl">Box Bill History</CardTitle>
-                <CardDescription>View past bills. Double-click to load.</CardDescription>
+                <CardTitle className="font-headline text-lg sm:text-xl 2xl:text-2xl">Box Bill History</CardTitle>
+                <CardDescription className="2xl:text-base"><span className="md:hidden">Tap a bill to open it.</span><span className="hidden md:inline">View past bills. Double-click to load.</span></CardDescription>
               </div>
               {selectedBills.size > 0 && (currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
                 <Button variant="destructive" onClick={handleDeleteSelected} className="w-full min-h-[44px] sm:w-auto">
@@ -1328,20 +1547,18 @@ export default function PartyBoxBillingPage() {
                 </Button>
               )}
             </CardHeader>
-            <CardContent className="p-4 md:p-6 flex-1 lg:overflow-y-auto custom-scrollbar">
+            <CardContent ref={historyScrollRef} className="p-4 md:p-6 flex-1 lg:overflow-y-auto custom-scrollbar">
               <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-end">
                 <div className="grid flex-1 gap-1.5 w-full">
                   <Label>Party</Label>
                   <ReactSelect
                     instanceId="history-party-select"
-                    options={customerOptions}
-                    value={customerOptions.find(o => o.value === historySelectedParty) || null}
+                    options={partyOptions}
+                    value={partyOptions.find(o => o.value === historySelectedParty) || null}
                     onChange={(option) => sethistorySelectedParty(option ? option.value : '')}
                     isClearable
-                    placeholder="Filter by Party..."
-                    styles={reactSelectStyles}
-                    menuPortalTarget={isMounted ? document.body : null}
-                    menuPosition="fixed"
+                    placeholder="Filter by party..."
+                    styles={mainBillingMenuStyles}
                   />
                 </div>
                 <div className="grid gap-1.5 w-full md:w-auto">
@@ -1369,15 +1586,17 @@ export default function PartyBoxBillingPage() {
                   filteredHistoryBills.map((bill) => {
                     const bDate = bill.billDate?.toDate ? bill.billDate.toDate() : new Date(bill.billDate);
                     return (
-                      <Card key={bill.id} className={cn("p-4 flex flex-col gap-2 relative cursor-pointer active:bg-muted/70", activeBillId === bill.id && "bg-muted")} onDoubleClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
+                      <Card key={bill.id} className={cn("p-4 flex flex-col gap-2 relative cursor-pointer active:bg-muted/70", activeBillId === bill.id && "bg-muted ring-2 ring-primary")} onClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
                         <div className="flex justify-between items-start mb-2">
                           <span className="font-bold text-lg">{bill.id}</span>
                           {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
-                            <Checkbox tabIndex={-1} checked={selectedBills.has(bill.id)} onCheckedChange={(checked) => {
-                              const newSet = new Set(selectedBills);
-                              if (checked) newSet.add(bill.id); else newSet.delete(bill.id);
-                              setSelectedBills(newSet);
-                            }} />
+                            <label className="-m-3 flex h-11 w-11 cursor-pointer items-center justify-center" onClick={(e) => e.stopPropagation()}>
+                              <Checkbox tabIndex={-1} className="h-6 w-6" aria-label={`Select ${bill.id}`} checked={selectedBills.has(bill.id)} onCheckedChange={(checked) => {
+                                const newSet = new Set(selectedBills);
+                                if (checked) newSet.add(bill.id); else newSet.delete(bill.id);
+                                setSelectedBills(newSet);
+                              }} />
+                            </label>
                           )}
                         </div>
                         <div className="text-sm space-y-2">
@@ -1391,9 +1610,6 @@ export default function PartyBoxBillingPage() {
                           <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Today's Box</span><span className="font-mono">{bill.todaysFishBox}</span></div>
                           <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Empty Box</span><span className="font-mono">{bill.emptyBox}</span></div>
                           <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs font-semibold">Balance Box</span><span className="font-mono font-bold text-primary text-base">{bill.balanceBox}</span></div>
-                          <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Entries</span>
-                            <span className="font-mono">{bill.todaysFishBox}</span>
-                          </div>
                         </div>
                         <div className="flex justify-end mt-3 border-t pt-3">
                           <Button tabIndex={-1} variant="outline" size="sm" className="min-h-[44px] px-6 hover:bg-primary/10 text-primary" onClick={(e) => {
@@ -1408,12 +1624,11 @@ export default function PartyBoxBillingPage() {
               </div>
 
               {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto rounded-md border">
-                <Table className="w-full text-sm">
+              <div className="hidden md:block overflow-x-auto rounded-md border border-foreground/60">
+                <Table className="w-full text-sm 2xl:text-base [&_tr]:border-foreground/60 lg:[&_th]:px-1.5 lg:[&_td]:px-1.5 2xl:[&_th]:px-2 2xl:[&_td]:px-2">
                   <TableHeader>
                     <TableRow>
                       {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && <TableHead className="w-10 px-2"></TableHead>}
-                      <TableHead className="px-2">Bill No</TableHead>
                       <TableHead className="px-2">Date</TableHead>
                       <TableHead className="px-2">Party</TableHead>
                       <TableHead className="px-2 text-right">Prev Bal</TableHead>
@@ -1428,7 +1643,7 @@ export default function PartyBoxBillingPage() {
                       filteredHistoryBills.map((bill) => {
                         const bDate = bill.billDate?.toDate ? bill.billDate.toDate() : new Date(bill.billDate);
                         return (
-                          <TableRow key={bill.id} className={cn("cursor-pointer hover:bg-muted/50", activeBillId === bill.id && "bg-muted")} onDoubleClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
+                          <TableRow key={bill.id} data-bill-id={bill.id} className={cn("cursor-pointer hover:bg-muted/50", activeBillId === bill.id && "bg-muted")} onDoubleClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
                             {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
                               <TableCell className="px-2"><Checkbox tabIndex={-1} checked={selectedBills.has(bill.id)} onCheckedChange={(checked) => {
                                 const newSet = new Set(selectedBills);
@@ -1436,15 +1651,14 @@ export default function PartyBoxBillingPage() {
                                 setSelectedBills(newSet);
                               }} /></TableCell>
                             )}
-                            <TableCell className="font-medium px-2">{bill.id}</TableCell>
                             <TableCell className="px-2 whitespace-nowrap">{format(bDate, 'dd-MM-yyyy')}</TableCell>
-                            <TableCell className="px-2 truncate max-w-[120px]">{bill.partyName}</TableCell>
+                            <TableCell className="px-2 truncate max-w-[170px] 2xl:max-w-[240px]">{bill.partyName}</TableCell>
                             <TableCell className="px-2 text-right font-mono">{bill.prevBalanceBox}</TableCell>
                             <TableCell className="px-2 text-right font-mono">{bill.todaysFishBox}</TableCell>
                             <TableCell className="px-2 text-right font-mono">{bill.emptyBox}</TableCell>
                             <TableCell className="px-2 text-right font-mono font-bold text-primary">{bill.balanceBox}</TableCell>
                             <TableCell className="px-2 text-center">
-                              <Button tabIndex={-1} variant="ghost" size="sm" className="h-8 text-xs font-semibold hover:bg-primary/10 text-primary" onClick={(e) => {
+                              <Button tabIndex={-1} variant="ghost" size="sm" className="h-8 text-xs font-semibold hover:bg-primary/10 text-primary lg:px-1.5 2xl:px-3" onClick={(e) => {
                                 e.stopPropagation();
                                 setManageEntriesBillId(bill.id);
                               }}>
@@ -1454,7 +1668,7 @@ export default function PartyBoxBillingPage() {
                           </TableRow>
                         );
                       })
-                    ) : <TableRow><TableCell colSpan={9} className="h-24 text-center">No results found.</TableCell></TableRow>}
+                    ) : <TableRow><TableCell colSpan={8} className="h-24 text-center">No results found.</TableCell></TableRow>}
                   </TableBody>
                 </Table>
               </div>
@@ -1476,7 +1690,7 @@ export default function PartyBoxBillingPage() {
               <Label htmlFor="entry-boxes" className="sm:text-right">Box Added</Label>
               <Input
                 id="entry-boxes"
-                type="number"
+                type="number" onWheel={stopWheelChange}
                 value={entryBoxes}
                 onChange={(e) => setEntryBoxes(e.target.value)}
                 className="h-11 font-bold sm:col-span-3 sm:h-10"
@@ -1488,7 +1702,7 @@ export default function PartyBoxBillingPage() {
               <Label htmlFor="entry-empty" className="sm:text-right">Empty Boxes</Label>
               <Input
                 id="entry-empty"
-                type="number"
+                type="number" onWheel={stopWheelChange}
                 placeholder="0"
                 value={entryEmptyBoxes}
                 onChange={(e) => setEntryEmptyBoxes(e.target.value)}
@@ -1504,13 +1718,39 @@ export default function PartyBoxBillingPage() {
         </DialogContent>
       </Dialog>
       <Dialog open={!!manageEntriesBillId} onOpenChange={(open) => !open && setManageEntriesBillId(null)}>
-        <DialogContent className="w-[95vw] max-w-2xl">
+        <DialogContent className="w-[95vw] max-w-2xl [&>*]:min-w-0">
           <DialogHeader>
             <DialogTitle>Manage Box Entries</DialogTitle>
             <DialogDescription>Review and delete individual entries.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <div className="border rounded-md max-h-[60vh] overflow-y-auto overflow-x-auto sm:max-h-[400px]">
+          <div className="py-4 min-w-0">
+            {/* Phones: one card per entry, delete button always in view. */}
+            <div className="space-y-2 max-h-[55vh] overflow-y-auto md:hidden">
+              {manageEntries.length > 0 ? manageEntries.map((entry) => {
+                const eDate = entry.entryDate?.toDate ? entry.entryDate.toDate() : new Date(entry.entryDate);
+                const creator = users.find(u => u.id === entry.createdBy);
+                return (
+                  <div key={entry.id} className="flex items-center justify-between gap-2 rounded-md border p-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">{format(eDate, 'hh:mm a')}</p>
+                      <p className="truncate text-xs text-muted-foreground">{creator?.username || entry.createdBy}</p>
+                    </div>
+                    <div className="text-right text-sm">
+                      <p className="font-bold text-green-600">Box: {entry.boxesAdded ? entry.boxesAdded : '-'}</p>
+                      <p className="font-bold text-orange-500">Empty: {entry.emptyBoxesAdded ? entry.emptyBoxesAdded : '-'}</p>
+                    </div>
+                    <Button variant="ghost" size="icon" aria-label="Delete entry" className="h-11 w-11 shrink-0 text-red-500 hover:bg-red-50" onClick={() => handleDeleteEntry(entry.id, entry.boxesAdded || 0, entry.emptyBoxesAdded || 0, true)}>
+                      <Trash className="h-5 w-5" />
+                    </Button>
+                  </div>
+                );
+              }) : <p className="py-4 text-center text-sm text-muted-foreground">No entries found.</p>}
+              <div className="flex justify-between rounded-md bg-muted/30 p-3 text-sm font-semibold">
+                <span>Total Added <span className="text-green-600">{manageTotalAdded > 0 ? manageTotalAdded : '-'}</span></span>
+                <span>Total Empty <span className="text-orange-500">{manageTotalEmptyAdded > 0 ? manageTotalEmptyAdded : '-'}</span></span>
+              </div>
+            </div>
+            <div className="hidden md:block border rounded-md max-h-[60vh] overflow-y-auto overflow-x-auto sm:max-h-[400px]">
               <Table className="text-sm w-full relative min-w-[480px]">
                 <TableHeader className="sticky top-0 bg-background z-10 shadow-sm">
                   <TableRow>
@@ -1631,6 +1871,24 @@ export default function PartyBoxBillingPage() {
       </AlertDialog>
       
       <style jsx global>{`
+        /* Box Billing fits one screen on desktop. The whole page (both cards) is
+           scaled by screen WIDTH, which is what limits it (the fields and buttons
+           must fit side by side); height is divided by the same factor so it still
+           fills the screen exactly. Only very short screens are scaled down further. */
+        @media (min-width: 1024px) {
+          .box-billing-root { --bz: 0.84; zoom: var(--bz); height: calc((100vh - 80px) / var(--bz)); }
+        }
+        @media (min-width: 1200px) { .box-billing-root { --bz: 0.9; } }
+        @media (min-width: 1340px) { .box-billing-root { --bz: 1; } }
+        @media (min-width: 1500px) { .box-billing-root { --bz: 1.1; } }
+        @media (min-width: 1800px) { .box-billing-root { --bz: 1.15; } }
+        /* Sidebar open (16rem less width): same steps, shifted by 256px. */
+        @media (min-width: 1024px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 0.76; } }
+        @media (min-width: 1456px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 0.9; } }
+        @media (min-width: 1680px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 1; } }
+        @media (min-width: 1756px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 1.1; } }
+        @media (min-width: 2056px) { body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 1.15; } }
+        @media (min-width: 1024px) and (max-height: 559px) { .box-billing-root, body:has(.peer[data-side][data-state="expanded"]) .box-billing-root { --bz: 0.76; } }
         .nav-btn {
           width: 40px;
           padding: 0;
@@ -1673,6 +1931,3 @@ export default function PartyBoxBillingPage() {
     </div>
   );
 }
-
-
-

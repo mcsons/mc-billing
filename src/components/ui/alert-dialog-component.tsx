@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import {
   AlertDialog,
@@ -18,6 +18,28 @@ export function AlertDialogComponent() {
   const { isOpen, options, hideAlertDialog } = useAlertDialogContext();
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+
+  // This confirm box often opens on top of another dialog (e.g. Manage Box Entries).
+  // The installed Radix versions keep two separate copies of the dialog layer code,
+  // and when both close they can leave <body> with pointer-events: none, so nothing
+  // on the page can be clicked until a reload. Whenever <body> is left that way with
+  // no dialog, menu or popover open, clicks are switched back on.
+  useEffect(() => {
+    const unlock = () => {
+      if (document.body.style.pointerEvents !== 'none') return;
+      const open = document.querySelector(
+        '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-radix-popper-content-wrapper]'
+      );
+      if (!open) document.body.style.pointerEvents = '';
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(unlock, 50);
+    });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['style'], childList: true });
+    return () => { observer.disconnect(); clearTimeout(timer); };
+  }, []);
 
   const handleCancel = () => {
     options?.onCancel?.();

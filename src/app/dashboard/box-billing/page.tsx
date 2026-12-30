@@ -94,6 +94,8 @@ export default function BoxBillingPage() {
   const [vehicleNo, setVehicleNo] = useState('');
 
   const [isSaving, setIsSaving] = useState(false);
+  /** Phones: Description / driver / vehicle fields are folded away until opened. */
+  const [showDetails, setShowDetails] = useState(false);
   const [localEntries, setLocalEntries] = useState<any[]>([]);
   /** Saved entries the user deleted in this screen. Only these are removed on save, so
    *  entries added meanwhile by someone else (e.g. Empty Box Entry) are never lost. */
@@ -352,7 +354,7 @@ export default function BoxBillingPage() {
       }
       setTimeout(() => {
         setLoading(false);
-        if (todaysFishBoxRef.current) {
+        if (todaysFishBoxRef.current && window.matchMedia('(min-width: 1024px)').matches) {
           todaysFishBoxRef.current.focus();
           todaysFishBoxRef.current.select();
         }
@@ -421,9 +423,16 @@ export default function BoxBillingPage() {
     }
   };
 
-  // Navigation buttons always load immediately — no unsaved dialog for browsing.
+  /** Entries added or deleted on screen but not saved yet (these would be lost by
+   *  opening another bill). Only entries count, so plain browsing stays one tap
+   *  and the WhatsApp automation (which saves before moving on) is never stopped. */
+  const hasUnsavedEntries = () =>
+    localEntries.some(e => String(e.id).startsWith('temp-')) || removedEntryIdsRef.current.size > 0;
+
+  // Navigation buttons load immediately, unless unsaved entries would be lost.
   const goToBillImmediate = (targetId: string) => {
     if (isSaving) return; // Block navigation while a save is in progress
+    if (hasUnsavedEntries()) { setNavDialog({ open: true, targetId }); return; }
     setLoading(true, 'Opening box bill...');
     router.push(`/dashboard/box-billing?billId=${targetId}`);
     setTimeout(() => setLoading(false), 500);
@@ -441,8 +450,10 @@ export default function BoxBillingPage() {
     if (currentBillIndex > 0) {
       goToBillImmediate(sortedBills[currentBillIndex - 1].id);
     } else if (currentBillIndex === 0) {
-      // At the newest bill — pressing > goes to New Bill without a dialog
-      if (!isSaving) router.push(`/dashboard/box-billing`);
+      // At the newest bill — pressing > goes to New Bill (asks only if entries are unsaved)
+      if (isSaving) return;
+      if (hasUnsavedEntries()) setNavDialog({ open: true, targetId: 'new' });
+      else router.push(`/dashboard/box-billing`);
     }
   };
 
@@ -852,18 +863,36 @@ export default function BoxBillingPage() {
   // TF direct edit: only adds a local entry — no DB write until Save Bill
   const handleTfDirectEdit = () => {
     const parsed = parseInt(localTfText);
-    if (isNaN(parsed) || parsed === tf) {
+    // While an opened bill's entries are still loading, Today's Box shows a wrong
+    // total, so a change made then would add a wrong (e.g. -10) entry: ignore it.
+    const entriesLoading = !!activeBillId && lastInitializedBillId.current !== activeBillId;
+    if (isNaN(parsed) || parsed === tf || entriesLoading) {
       setLocalTfText(tf.toString());
       return;
     }
     const diff = parsed - tf;
-    const newEntry = {
+    const addEntry = () => setLocalEntries(prev => [...prev, {
       id: `temp-${Date.now()}`,
       entryDate: Timestamp.now(),
       boxesAdded: diff,
       createdBy: currentUser?.id || 'Unknown',
-    };
-    setLocalEntries(prev => [...prev, newEntry]);
+    }]);
+    if (diff > 0) { addEntry(); return; }
+    // A lower number would add a minus entry. That is usually a mistake (the number
+    // was replaced instead of using Enter to add an entry), so confirm it first.
+    setLocalTfText(tf.toString());
+    showAlertDialog({
+      title: 'Reduce Today\'s Box?',
+      description: `Today's Box will go from ${tf} to ${parsed}. This adds an entry of ${diff}.\n\nTo add boxes, press Enter in Today's Box instead.`,
+      confirmText: `Add ${diff} entry`,
+      cancelText: 'Cancel',
+      onConfirm: addEntry,
+    });
+  };
+
+  /** Number boxes: a mouse wheel / touchpad scroll must scroll the page, not change the value. */
+  const stopWheelChange = (e: React.WheelEvent<HTMLInputElement>) => {
+    if (document.activeElement === e.currentTarget) e.currentTarget.blur();
   };
 
   const handleDeleteEntry = (entryId: string, boxes: number, emptyBoxes: number, isHistorical: boolean = false) => {
@@ -913,6 +942,17 @@ export default function BoxBillingPage() {
       confirmText: 'Delete All',
       cancelText: 'Cancel',
       onConfirm: async () => {
+        const billId = manageEntriesBillId;
+        // With every entry gone the bill is empty, so it is removed instead of staying
+        // in the history as a 0 bill (deleteBoxBills also removes the entries and
+        // recalculates the later balances). Only Admin/Creator may delete bills.
+        if (currentUser?.role === 'ADMIN' || currentUser?.role === 'CREATOR') {
+          await deleteBoxBills([billId]);
+          setManageEntriesBillId(null);
+          if (activeBillId === billId) handleNewBillConfirmed();
+          toast({ title: 'Success', description: 'All entries deleted and the bill removed.' });
+          return;
+        }
         for (const entry of manageEntries) {
           await deleteBoxBillEntry(entry.id);
         }
@@ -1087,19 +1127,19 @@ export default function BoxBillingPage() {
       title: 'Delete Box Bills?',
       description: `Are you sure you want to delete ${selectedBills.size} bill(s)?`,
       onConfirm: async () => {
-        await deleteBoxBills(Array.from(selectedBills));
+        const ids = Array.from(selectedBills);
+        await deleteBoxBills(ids);
         setSelectedBills(new Set());
+        if (activeBillId && ids.includes(activeBillId)) handleNewBillConfirmed();
         toast({ title: 'Deleted', description: 'Box bills deleted successfully.' });
       }
     });
   };
 
   const handleEditBill = async (billId: string) => {
+    if (searchParams.get('billId') === billId) return;
+    if (hasUnsavedEntries()) { setNavDialog({ open: true, targetId: billId }); return; }
     setLoading(true, 'Loading Box Bill...');
-    if (searchParams.get('billId') === billId) {
-        setTimeout(() => setLoading(false), 300);
-        return;
-    }
     await new Promise(resolve => setTimeout(resolve, 50));
     router.push(`/dashboard/box-billing?billId=${billId}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1107,7 +1147,7 @@ export default function BoxBillingPage() {
 
 
   return (
-    <div className="box-billing-root flex flex-col gap-4 pb-2 w-full max-w-full overflow-x-hidden lg:pb-0 lg:overflow-hidden">
+    <div className="box-billing-root flex flex-col gap-4 pb-2 w-full max-w-full overflow-x-clip lg:pb-0 lg:overflow-hidden">
       <div className="grid items-start gap-4 lg:grid-cols-2 lg:gap-8 lg:h-full lg:overflow-hidden">
         {/* Left Side: Operations */}
         <div className="flex flex-col section-box w-full min-w-0 lg:h-full lg:overflow-hidden lg:!py-2">
@@ -1135,9 +1175,15 @@ export default function BoxBillingPage() {
                     </PopoverContent>
                   </Popover>
                 </div>
-                <Button variant="outline" size="sm" onClick={handleNewBill} className="w-full h-[44px] sm:w-[200px] lg:w-[150px]">
-                  <FilePlus className="mr-2 h-4 w-4" /> New Bill
-                </Button>
+                <div className="flex w-full gap-2 sm:w-auto">
+                  <Button variant="outline" size="sm" onClick={handleNewBill} className="flex-1 h-[44px] sm:w-[200px] sm:flex-none lg:w-[150px]">
+                    <FilePlus className="mr-2 h-4 w-4" /> New Bill
+                  </Button>
+                  {/* Phones: the history is below the whole form — jump straight to it. */}
+                  <Button variant="outline" size="sm" tabIndex={-1} onClick={() => document.getElementById('box-history')?.scrollIntoView({ behavior: 'smooth' })} className="flex-1 h-[44px] lg:hidden">
+                    <ChevronDown className="mr-2 h-4 w-4" /> History
+                  </Button>
+                </div>
               </div>
             </CardHeader>
             <CardContent ref={fitOuterRef} className="p-4 md:p-6 grid gap-4 flex-1 lg:block lg:min-h-0 lg:overflow-hidden lg:px-4 lg:py-0">
@@ -1172,16 +1218,17 @@ export default function BoxBillingPage() {
 
               <div className="flex flex-col gap-3">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-3">
-                  <div className="grid gap-1.5 min-w-0 lg:content-start">
+                  <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Prev Balance Box">Prev Balance</Label>
-                    <Input type="number" value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
+                    <Input type="number" onWheel={stopWheelChange} value={prevBalanceBox} onChange={e => setPrevBalanceBox(e.target.value)} tabIndex={-1} className="h-11 font-medium lg:h-10" />
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:content-start">
+                  <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Today's Fish Box">Today's Box</Label>
                     <Input
                       id="todays-fish-box-input"
                       ref={todaysFishBoxRef}
-                      type="number"
+                      inputMode="numeric"
+                      type="number" onWheel={stopWheelChange}
                       value={localTfText}
                       onChange={(e) => setLocalTfText(e.target.value)}
                       onBlur={handleTfDirectEdit}
@@ -1195,25 +1242,33 @@ export default function BoxBillingPage() {
                           setIsEntryDialogOpen(true);
                         } else if (e.key === 'Tab') {
                           e.preventDefault();
-                          handleTfDirectEdit();
+                          // Moving focus blurs this box, and onBlur records the change (once).
                           emptyBoxRef.current?.focus();
                         }
                       }}
                       className="font-bold h-11 px-3 lg:h-10"
                       disabled={!selectedCustomerId || !date}
                     />
-                    {selectedCustomerId && localTfText !== '' && (
-                      <span className="text-[10px] text-muted-foreground italic pl-1 leading-none mt-1 lg:hidden">Press Enter to Add an Entry</span>
-                    )}
+                    {/* Phones: phone keyboards often show Done/Go instead of Enter. */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      tabIndex={-1}
+                      disabled={!selectedCustomerId || !date}
+                      onClick={() => { setEntryBoxes(''); setEntryEmptyBoxes(''); setEditingEntryId(null); setIsEntryDialogOpen(true); }}
+                      className="h-10 w-full border-primary text-primary font-semibold lg:hidden"
+                    >
+                      <Plus className="mr-1 h-4 w-4" /> Add Entry
+                    </Button>
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:content-start">
+                  <div className="grid gap-1.5 min-w-0 content-start">
                     <Label className="text-xs sm:text-sm truncate" title="Total Box">Total Box</Label>
                     <Input readOnly value={tb} className="bg-muted font-bold h-11 lg:h-10" tabIndex={-1} />
                   </div>
-                  <div className="grid gap-1.5 min-w-0 lg:content-start lg:relative">
+                  <div className="grid gap-1.5 min-w-0 content-start lg:relative">
                   <Label className="text-xs sm:text-sm truncate" title="Empty Box">Empty Box</Label>
                     <Input 
-                      type="number" 
+                      type="number" onWheel={stopWheelChange} 
                       ref={emptyBoxRef} 
                       value={manualEmptyBox} 
                       onChange={e => setManualEmptyBox(e.target.value)}
@@ -1231,16 +1286,30 @@ export default function BoxBillingPage() {
                     <Input readOnly value={bb} className="bg-muted font-bold text-primary h-11 text-base lg:h-10 lg:text-sm" tabIndex={-1} />
                   </div>
                 </div>
-                <div className="flex justify-center sm:justify-start w-full mt-1 lg:hidden">
-                <Button variant="outline" onClick={handleSharePDF} disabled={!selectedCustomerId || isSavingAndPrinting} className="w-full min-h-[44px] border-green-500 text-green-700 hover:bg-green-50 hover:text-green-800 dark:text-green-400 dark:hover:bg-green-600 dark:hover:text-white px-6 sm:w-auto">
-                <Share className="mr-2 h-4 w-4" /> {isSavingAndPrinting ? 'Preparing PDF...' : 'Share (PDF)'}
-                  </Button>
-                </div>
               </div>
 
               <Separator className="my-2 lg:hidden" />
 
-              <div className="grid gap-4 lg:grid-cols-4 lg:gap-3">
+              {/* Phones: rarely used fields folded away (always shown on computers). */}
+              <Button
+                type="button"
+                variant="outline"
+                tabIndex={-1}
+                onClick={() => setShowDetails(v => !v)}
+                aria-expanded={showDetails}
+                className="h-11 w-full justify-between lg:hidden"
+              >
+                <span>
+                  More details
+                  {[description, driverMobile, driverName, vehicleNo].filter(Boolean).length > 0 && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">
+                      ({[description, driverMobile, driverName, vehicleNo].filter(Boolean).length} filled)
+                    </span>
+                  )}
+                </span>
+                {showDetails ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              </Button>
+              <div className={cn('gap-4 lg:grid lg:grid-cols-4 lg:gap-3', showDetails ? 'grid' : 'hidden')}>
                 <div className="grid gap-2 lg:content-start">
                   <Label>Description</Label>
                   <textarea
@@ -1431,6 +1500,12 @@ export default function BoxBillingPage() {
             </div>
             </CardContent>
             
+            {/* Phones: Save Bill stays pinned to the bottom of the screen while the form is on screen. */}
+            <div className="sticky bottom-0 z-20 border-t bg-card/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+              <Button size="lg" className="btn-save w-full min-h-[48px] text-base" onClick={handleSaveBill} disabled={!selectedCustomerId || isSaving}>
+                <Save className="mr-2 h-5 w-5" /> {isSaving ? "Saving..." : "Save Bill"}
+              </Button>
+            </div>
             <CardFooter className="flex flex-col items-stretch gap-2 border-t pt-4 sm:items-end lg:shrink-0 lg:mt-auto lg:px-4 lg:pt-3 lg:pb-2">
             <div className="flex flex-col gap-2 w-full sm:flex-row sm:flex-wrap sm:justify-end lg:flex-nowrap lg:[&>button]:flex-1 lg:[&>button]:min-w-0 lg:[&>button]:px-2 2xl:[&_button]:text-base 2xl:[&_button]:h-12">
                 {/* Navigation arrows: own row on mobile, inline from sm up */}
@@ -1444,7 +1519,7 @@ export default function BoxBillingPage() {
                   <Button variant="outline" className="nav-btn nav-btn-mobile order-last" onClick={goToLastBillOfDay} disabled={sortedBills.length === 0 || isSaving} tabIndex={-1}>{">>"}</Button>
                 </div>
 
-                <Button ref={saveBtnRef} size="lg" className="btn-save w-full min-h-[44px] sm:w-auto sm:flex-none" onClick={handleSaveBill} disabled={!selectedCustomerId || isSaving}>
+                <Button ref={saveBtnRef} size="lg" className="btn-save w-full min-h-[44px] max-lg:hidden sm:w-auto sm:flex-none" onClick={handleSaveBill} disabled={!selectedCustomerId || isSaving}>
                   <Save className="mr-2 h-4 w-4" /> {isSaving ? "Saving..." : "Save Bill"}
                 </Button>
 
@@ -1460,11 +1535,11 @@ export default function BoxBillingPage() {
 
         {/* Right Side: History Section */}
         <div className="flex flex-col w-full min-w-0 lg:h-full lg:overflow-hidden">
-          <Card className="section-box flex flex-col lg:h-full lg:overflow-hidden">
+          <Card id="box-history" className="section-box flex flex-col scroll-mt-4 lg:h-full lg:overflow-hidden">
             <CardHeader className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between pb-2">
               <div>
                 <CardTitle className="font-headline text-lg sm:text-xl 2xl:text-2xl">Box Bill History</CardTitle>
-                <CardDescription className="2xl:text-base">View past bills. Double-click to load.</CardDescription>
+                <CardDescription className="2xl:text-base"><span className="md:hidden">Tap a bill to open it.</span><span className="hidden md:inline">View past bills. Double-click to load.</span></CardDescription>
               </div>
               {selectedBills.size > 0 && (currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
                 <Button variant="destructive" onClick={handleDeleteSelected} className="w-full min-h-[44px] sm:w-auto">
@@ -1511,15 +1586,17 @@ export default function BoxBillingPage() {
                   filteredHistoryBills.map((bill) => {
                     const bDate = bill.billDate?.toDate ? bill.billDate.toDate() : new Date(bill.billDate);
                     return (
-                      <Card key={bill.id} className={cn("p-4 flex flex-col gap-2 relative cursor-pointer active:bg-muted/70", activeBillId === bill.id && "bg-muted")} onDoubleClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
+                      <Card key={bill.id} className={cn("p-4 flex flex-col gap-2 relative cursor-pointer active:bg-muted/70", activeBillId === bill.id && "bg-muted ring-2 ring-primary")} onClick={() => { handleEditBill(bill.id); setIsEntriesPanelOpen(true); }}>
                         <div className="flex justify-between items-start mb-2">
                           <span className="font-bold text-lg">{bill.id}</span>
                           {(currentUser?.role === 'CREATOR' || currentUser?.role === 'ADMIN') && (
-                            <Checkbox tabIndex={-1} checked={selectedBills.has(bill.id)} onCheckedChange={(checked) => {
-                              const newSet = new Set(selectedBills);
-                              if (checked) newSet.add(bill.id); else newSet.delete(bill.id);
-                              setSelectedBills(newSet);
-                            }} />
+                            <label className="-m-3 flex h-11 w-11 cursor-pointer items-center justify-center" onClick={(e) => e.stopPropagation()}>
+                              <Checkbox tabIndex={-1} className="h-6 w-6" aria-label={`Select ${bill.id}`} checked={selectedBills.has(bill.id)} onCheckedChange={(checked) => {
+                                const newSet = new Set(selectedBills);
+                                if (checked) newSet.add(bill.id); else newSet.delete(bill.id);
+                                setSelectedBills(newSet);
+                              }} />
+                            </label>
                           )}
                         </div>
                         <div className="text-sm space-y-2">
@@ -1533,9 +1610,6 @@ export default function BoxBillingPage() {
                           <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Today's Box</span><span className="font-mono">{bill.todaysFishBox}</span></div>
                           <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Empty Box</span><span className="font-mono">{bill.emptyBox}</span></div>
                           <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs font-semibold">Balance Box</span><span className="font-mono font-bold text-primary text-base">{bill.balanceBox}</span></div>
-                          <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Entries</span>
-                            <span className="font-mono">{bill.todaysFishBox}</span>
-                          </div>
                         </div>
                         <div className="flex justify-end mt-3 border-t pt-3">
                           <Button tabIndex={-1} variant="outline" size="sm" className="min-h-[44px] px-6 hover:bg-primary/10 text-primary" onClick={(e) => {
@@ -1616,7 +1690,7 @@ export default function BoxBillingPage() {
               <Label htmlFor="entry-boxes" className="sm:text-right">Box Added</Label>
               <Input
                 id="entry-boxes"
-                type="number"
+                type="number" onWheel={stopWheelChange}
                 value={entryBoxes}
                 onChange={(e) => setEntryBoxes(e.target.value)}
                 className="h-11 font-bold sm:col-span-3 sm:h-10"
@@ -1628,7 +1702,7 @@ export default function BoxBillingPage() {
               <Label htmlFor="entry-empty" className="sm:text-right">Empty Boxes</Label>
               <Input
                 id="entry-empty"
-                type="number"
+                type="number" onWheel={stopWheelChange}
                 placeholder="0"
                 value={entryEmptyBoxes}
                 onChange={(e) => setEntryEmptyBoxes(e.target.value)}
@@ -1644,13 +1718,39 @@ export default function BoxBillingPage() {
         </DialogContent>
       </Dialog>
       <Dialog open={!!manageEntriesBillId} onOpenChange={(open) => !open && setManageEntriesBillId(null)}>
-        <DialogContent className="w-[95vw] max-w-2xl">
+        <DialogContent className="w-[95vw] max-w-2xl [&>*]:min-w-0">
           <DialogHeader>
             <DialogTitle>Manage Box Entries</DialogTitle>
             <DialogDescription>Review and delete individual entries.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <div className="border rounded-md max-h-[60vh] overflow-y-auto overflow-x-auto sm:max-h-[400px]">
+          <div className="py-4 min-w-0">
+            {/* Phones: one card per entry, delete button always in view. */}
+            <div className="space-y-2 max-h-[55vh] overflow-y-auto md:hidden">
+              {manageEntries.length > 0 ? manageEntries.map((entry) => {
+                const eDate = entry.entryDate?.toDate ? entry.entryDate.toDate() : new Date(entry.entryDate);
+                const creator = users.find(u => u.id === entry.createdBy);
+                return (
+                  <div key={entry.id} className="flex items-center justify-between gap-2 rounded-md border p-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">{format(eDate, 'hh:mm a')}</p>
+                      <p className="truncate text-xs text-muted-foreground">{creator?.username || entry.createdBy}</p>
+                    </div>
+                    <div className="text-right text-sm">
+                      <p className="font-bold text-green-600">Box: {entry.boxesAdded ? entry.boxesAdded : '-'}</p>
+                      <p className="font-bold text-orange-500">Empty: {entry.emptyBoxesAdded ? entry.emptyBoxesAdded : '-'}</p>
+                    </div>
+                    <Button variant="ghost" size="icon" aria-label="Delete entry" className="h-11 w-11 shrink-0 text-red-500 hover:bg-red-50" onClick={() => handleDeleteEntry(entry.id, entry.boxesAdded || 0, entry.emptyBoxesAdded || 0, true)}>
+                      <Trash className="h-5 w-5" />
+                    </Button>
+                  </div>
+                );
+              }) : <p className="py-4 text-center text-sm text-muted-foreground">No entries found.</p>}
+              <div className="flex justify-between rounded-md bg-muted/30 p-3 text-sm font-semibold">
+                <span>Total Added <span className="text-green-600">{manageTotalAdded > 0 ? manageTotalAdded : '-'}</span></span>
+                <span>Total Empty <span className="text-orange-500">{manageTotalEmptyAdded > 0 ? manageTotalEmptyAdded : '-'}</span></span>
+              </div>
+            </div>
+            <div className="hidden md:block border rounded-md max-h-[60vh] overflow-y-auto overflow-x-auto sm:max-h-[400px]">
               <Table className="text-sm w-full relative min-w-[480px]">
                 <TableHeader className="sticky top-0 bg-background z-10 shadow-sm">
                   <TableRow>
