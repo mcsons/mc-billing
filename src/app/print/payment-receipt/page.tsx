@@ -38,7 +38,9 @@ function PrintPaymentReceiptContent() {
   /** true while printing on 3-inch paper (Print 3'); otherwise the 4-inch layout. */
   const [print3, setPrint3] = useState(false);
   /** Opened via a "Share" button: show the share banner (sharing still needs a tap). */
-  const autoShare = searchParams.get('share') === 'pdf';
+  const autoShare = searchParams.get('share') === 'pdf' || searchParams.get('share') === 'image';
+  /** Image made after the share window was no longer allowed: shown as 'Share Image Now'. */
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
 
   useEffect(() => {
     const stored = sessionStorage.getItem('paymentReceiptData');
@@ -59,25 +61,21 @@ function PrintPaymentReceiptContent() {
   }, [router]);
 
   // ─────────────────────────────────────────────────────────────
-  //  Share PDF — same flow as the bill print page: capture the hidden,
-  //  inline-styled receipt (#pdf-area-receipt), build a PDF, then
-  //  navigator.share() on mobile, or download + open WhatsApp on desktop.
-  //  Shares the PDF file only, no caption text.
+  //  Share (Image) — the same receipt layout the PDF used (the hidden,
+  //  inline-styled #pdf-area-receipt), shared as a PNG picture through
+  //  navigator.share() (Windows Share / phone share sheet), or downloaded
+  //  + WhatsApp opened when sharing is not available.
   // ─────────────────────────────────────────────────────────────
-  const handleSharePDF = useCallback(async () => {
+  const handleShareImage = useCallback(async () => {
     const captureEl = document.getElementById('pdf-area-receipt');
     if (!captureEl || !printData) return;
 
     setIsSharing(true);
     setShareError(null);
+    setPendingFile(null);
 
     try {
-      const [html2canvasModule, jsPDFModule] = await Promise.all([
-        import('html2canvas'),
-        import('jspdf'),
-      ]);
-      const html2canvas = html2canvasModule.default;
-      const { jsPDF } = jsPDFModule;
+      const html2canvas = (await import('html2canvas')).default;
 
       const canvas = await html2canvas(captureEl, {
         scale: 2,
@@ -88,17 +86,12 @@ function PrintPaymentReceiptContent() {
         windowHeight: captureEl.scrollHeight,
       });
 
-      // Receipt-sized page (100 mm wide), height follows the content.
-      const pageW = 100;
-      const pageH = pageW * (canvas.height / canvas.width);
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [pageW, pageH], compress: true });
-      pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, pageW, pageH);
-
-      const pdfBlob = pdf.output('blob');
+      const imgBlob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!imgBlob) throw new Error('Image could not be created');
       const d = new Date(printData.receivedDate);
       const dateStr = !isNaN(d.getTime()) ? format(d, 'dd-MM-yyyy') : format(new Date(), 'dd-MM-yyyy');
-      const fileName = `MC_Received_${dateStr}.pdf`;
-      const file = new File([pdfBlob], fileName, { type: 'application/pdf' });
+      const fileName = `MC_Received_${dateStr}.png`;
+      const file = new File([imgBlob], fileName, { type: 'image/png' });
       const phone = (printData.customer?.phone || '').replace(/\D/g, '');
       const waUrl = phone ? `https://wa.me/${phone}` : 'https://wa.me/';
 
@@ -109,12 +102,13 @@ function PrintPaymentReceiptContent() {
           sharedViaWebShare = true;
         } catch (shareErr: any) {
           if (shareErr?.name === 'AbortError') return; // user closed the share sheet
+          if (shareErr?.name === 'NotAllowedError') { setPendingFile(file); return; } // click too long ago: one more tap
           console.warn('Web Share API failed, using fallback:', shareErr);
         }
       }
 
       if (!sharedViaWebShare) {
-        const url = URL.createObjectURL(pdfBlob);
+        const url = URL.createObjectURL(imgBlob);
         const a = document.createElement('a');
         a.href = url;
         a.download = fileName;
@@ -125,12 +119,12 @@ function PrintPaymentReceiptContent() {
           URL.revokeObjectURL(url);
           window.open(waUrl, '_blank');
         }, 400);
-        setShareError('PDF downloaded! Attach it to the WhatsApp chat that just opened.');
+        setShareError('Image downloaded! Attach it to the WhatsApp chat that just opened.');
       }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        console.error('Share PDF failed:', err);
-        setShareError('Could not generate PDF. Please try printing to PDF instead.');
+        console.error('Share image failed:', err);
+        setShareError('Could not create the image. Please try again.');
       }
     } finally {
       setIsSharing(false);
@@ -174,18 +168,32 @@ function PrintPaymentReceiptContent() {
               <div>
                 <p className="font-semibold text-sm leading-tight">Your receipt is ready to share!</p>
                 <p className="text-xs text-green-100 leading-tight mt-0.5">
-                  Tap the button to send this receipt as a PDF via WhatsApp.
+                  Tap the button to send this receipt as an image via WhatsApp.
                 </p>
               </div>
             </div>
             <Button
-              onClick={handleSharePDF}
+              onClick={handleShareImage}
               disabled={isSharing}
               className="w-full sm:w-auto bg-white text-green-700 hover:bg-green-50 font-bold text-sm px-6 shrink-0"
             >
               {isSharing
-                ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Generating PDF...</>
+                ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Preparing image...</>
                 : <><Share2 className="mr-2 h-4 w-4" /> Share via WhatsApp</>}
+            </Button>
+          </div>
+        )}
+        {pendingFile && (
+          <div className="print:hidden bg-green-600 text-white px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="font-semibold text-sm">The image is ready. Tap the button to open the share window.</p>
+            <Button
+              onClick={async () => {
+                try { await navigator.share({ files: [pendingFile] }); setPendingFile(null); }
+                catch (e: any) { if (e?.name === 'AbortError') setPendingFile(null); else setShareError('Could not open the share window. Please try again.'); }
+              }}
+              className="w-full sm:w-auto bg-white text-green-700 hover:bg-green-50 font-bold text-sm px-6 shrink-0"
+            >
+              <Share2 className="mr-2 h-4 w-4" /> Share Image Now
             </Button>
           </div>
         )}
@@ -202,13 +210,13 @@ function PrintPaymentReceiptContent() {
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
-              onClick={handleSharePDF}
+              onClick={handleShareImage}
               disabled={isSharing}
               className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950"
             >
               {isSharing
                 ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Preparing...</>
-                : <><Share2 className="mr-2 h-4 w-4" /> Share (PDF)</>}
+                : <><Share2 className="mr-2 h-4 w-4" /> Share (Image)</>}
             </Button>
             {/* Print 3': the same receipt on 3-inch paper (only the page size differs). */}
             <Button
@@ -315,7 +323,7 @@ function PrintPaymentReceiptContent() {
           </div>
         </div>
 
-        {/* ── Hidden receipt for Share PDF (inline styles — html2canvas compatible) ── */}
+        {/* ── Hidden receipt for Share (Image) (inline styles — html2canvas compatible) ── */}
         <div
           id="pdf-area-receipt"
           aria-hidden="true"

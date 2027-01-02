@@ -200,7 +200,7 @@ export default function ReceivedPage() {
                 receivedDate: (paidDate || new Date()).toISOString(),
                 receivedCash: paymentAmount,
                 paymentMode: list[0].mode,
-                // One line per payment (amount + mode) on the receipt and the shared PDF.
+                // One line per payment (amount + mode) on the receipt and the shared image.
                 entries: list.map(p => ({ amount: p.amount, mode: p.mode })),
                 prevBalance: balanceOnDate,
                 finalBalance: balanceOnDate - paymentAmount,
@@ -209,7 +209,7 @@ export default function ReceivedPage() {
             };
 
             sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
-            window.open(`/print/payment-receipt?paper=thermal${share ? '&share=pdf' : ''}`, '_blank');
+            window.open(`/print/payment-receipt?paper=thermal${share ? '&share=image' : ''}`, '_blank');
 
             toast({ title: 'Payment Recorded', description: `₹${formatINR(paymentAmount)} from ${recordSelectedCustomer?.name_en}${list.length > 1 ? ` (${list.length} payments)` : ''}.` });
             resetRecordForm();
@@ -254,7 +254,7 @@ export default function ReceivedPage() {
             })(),
         };
         sessionStorage.setItem('paymentReceiptData', JSON.stringify(printData));
-        window.open(`/print/payment-receipt?paper=thermal${share ? '&share=pdf' : ''}`, '_blank');
+        window.open(`/print/payment-receipt?paper=thermal${share ? '&share=image' : ''}`, '_blank');
     };
 
     const handleEditClick = (p: Payment) => {
@@ -815,7 +815,7 @@ export default function ReceivedPage() {
                                 <Printer className="mr-2 h-4 w-4" /> Print
                             </Button>
                             <Button variant="outline" onClick={() => editingTx && openReceiptForPayment(editingTx, true)} disabled={!editingTx || isSaving} className="border-green-500 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950">
-                                <Share2 className="mr-2 h-4 w-4" /> Share (PDF)
+                                <Share2 className="mr-2 h-4 w-4" /> Share (Image)
                             </Button>
                         </div>
                         <div className="flex gap-2 sm:justify-end">

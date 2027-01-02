@@ -213,6 +213,9 @@ export default function BoxBillingPage() {
   // Refs
   const customerSelectRef = useRef<any>(null);
   const todaysFishBoxRef = useRef<HTMLInputElement>(null);
+  /** Phones: the Save Bill button pinned to the bottom of the screen. */
+  const mobileSaveBtnRef = useRef<HTMLButtonElement>(null);
+  const isPhoneLayout = () => !window.matchMedia('(min-width: 1024px)').matches;
   const emptyBoxRef = useRef<HTMLInputElement>(null);
 
   // Desktop: the billing card never scrolls. If its content (mostly the entries
@@ -853,6 +856,7 @@ export default function BoxBillingPage() {
     }
 
     setTimeout(() => {
+      if (isPhoneLayout()) { mobileSaveBtnRef.current?.focus(); return; } // phones: next is Save Bill
       if (emptyBoxRef.current) {
         emptyBoxRef.current.focus();
         emptyBoxRef.current.select();
@@ -1271,7 +1275,8 @@ export default function BoxBillingPage() {
                       ref={emptyBoxRef} 
                       value={manualEmptyBox} 
                       onChange={e => setManualEmptyBox(e.target.value)}
-                      onKeyDown={e => handleKeyDown(e, descriptionRef)}
+                      onKeyDown={e => handleKeyDown(e, isPhoneLayout() ? mobileSaveBtnRef : descriptionRef)}
+                      enterKeyHint="done"
                       className="h-11 lg:h-10"
                     />
                     {entryEmptyBoxTotal > 0 && (
@@ -1501,7 +1506,7 @@ export default function BoxBillingPage() {
             
             {/* Phones: Save Bill stays pinned to the bottom of the screen while the form is on screen. */}
             <div className="sticky bottom-0 z-20 border-t bg-card/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
-              <Button size="lg" className="btn-save w-full min-h-[48px] text-base" onClick={handleSaveBill} disabled={!selectedCustomerId || isSaving}>
+              <Button ref={mobileSaveBtnRef} size="lg" className="btn-save w-full min-h-[48px] text-base focus-visible:ring-4 focus-visible:ring-primary" onClick={handleSaveBill} disabled={!selectedCustomerId || isSaving}>
                 <Save className="mr-2 h-5 w-5" /> {isSaving ? "Saving..." : "Save Bill"}
               </Button>
             </div>
