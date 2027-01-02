@@ -247,3 +247,15 @@
     display: none;
   }
 }
+
+/* Number boxes (Rate, Qty, Boxes, Amounts...): no up/down arrows. They were easy to
+   click by mistake, and the value must only change when it is typed. */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
